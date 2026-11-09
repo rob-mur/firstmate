@@ -956,6 +956,7 @@ fi
 stage fleet-state
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
+FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-board-priority.sh" digest 2>/dev/null || true
 
 subsection "Work under way (state/*.meta)"
 if [ "$REEMIT" -eq 1 ]; then
