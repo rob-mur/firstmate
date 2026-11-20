@@ -645,8 +645,9 @@ status_event_recorded() {  # <status-file> <new-status-line>
 # statement of the status-fold contract that fixes this - a needs-decision/blocked
 # line OPENS a keyed decision, and an explicit resolution or a verified
 # captain-held backlog transfer referencing that key CLOSES it.
-# Ship/scout terminal declarations supersede stale log decisions; a secondmate's
-# terminal event may describe other work and cannot close an unrelated decision.
+# A ship/scout terminal declaration closes only the keyless (default) decision;
+# a keyed decision stays open until a resolution naming that exact key, whatever
+# the terminal note says. A secondmate's terminal event closes nothing.
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
 # worker self-closes only a blocker that cleared without an answer (bin/fm-brief.sh
@@ -935,9 +936,10 @@ _fm_decision_fold_emit() {  # <value> [<out-var>]
 }
 
 # Classify what ONE status line does to an open set, without reading or
-# rewriting the set: _FM_FOLD_ACTION becomes none, clear (drop every record),
-# open (replace _FM_FOLD_KEY's record with one appended last), or close (drop
-# _FM_FOLD_KEY's record); an open or close also sets _FM_FOLD_KEY,
+# rewriting the set: _FM_FOLD_ACTION becomes none, open (replace
+# _FM_FOLD_KEY's record with one appended last), or close (drop _FM_FOLD_KEY's
+# record, which a ship/scout terminal line does for the keyless default); an
+# open or close also sets _FM_FOLD_KEY,
 # _FM_FOLD_VERB and _FM_FOLD_NOTE. Callers declare those four names local.
 # Every read is fork-free. _fm_decision_fold_line below applies the action to
 # the text set (the incremental cursor-backed fold and other per-line callers
@@ -972,8 +974,10 @@ _fm_decision_fold_action() {  # <status-line> <resolve-verb> <held-verb> <kind>
   status_line_verb "$1" _FM_FOLD_VERB
   case "$__fm_fa_unstamped" in
     *:*)
+      # A ship/scout terminal line retires only the keyless decision; a keyed
+      # one stays open until a resolution naming its exact key.
       case "$_FM_FOLD_VERB:$4" in
-        done:ship|done:scout|failed:ship|failed:scout) _FM_FOLD_ACTION=clear; return 0 ;;
+        done:ship|done:scout|failed:ship|failed:scout) _FM_FOLD_ACTION=close; _FM_FOLD_KEY=default; return 0 ;;
       esac
       ;;
   esac
@@ -1001,7 +1005,6 @@ _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb
   _fm_decision_fold_action "$line" "$3" "$4" "$5"
   key=$_FM_FOLD_KEY verb=$_FM_FOLD_VERB note=$_FM_FOLD_NOTE
   case "$_FM_FOLD_ACTION" in
-    clear) _fm_decision_fold_emit '' "$out"; return 0 ;;
     open)
       if [ "$timed" = timed ]; then
         # The timed view adds emission-time and deferral-date columns, without
@@ -1076,7 +1079,6 @@ status_open_decisions() {  # <status-file> [<kind>]
     esac
     _fm_decision_fold_action "$line" "$resolve" "$held" "$kind"
     case "$_FM_FOLD_ACTION" in
-      clear) __fm_sod_keys=(); __fm_sod_recs=() ;;
       open|close)
         for i in ${__fm_sod_keys[@]+"${!__fm_sod_keys[@]}"}; do
           [ "${__fm_sod_keys[i]}" = "$_FM_FOLD_KEY" ] || continue
@@ -1533,10 +1535,12 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # malformed worker stamp whose colons used to pose as the head/note separator
 # no longer opens or closes anything; cursors folded under that reading are
 # discarded.
+# 10: a ship/scout terminal line closes only the keyless decision, so a cursor
+# folded when it closed every keyed decision is discarded.
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=9
+FM_OPEN_DECISIONS_FOLD_VERSION=10
 
 # Portable device:inode identity for the rotation/recreation check below.
 _fm_open_decisions_file_ident() {  # <file> -> strongest available identity
