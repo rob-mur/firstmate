@@ -502,6 +502,13 @@ TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task
 # daemon owns triage, so this watcher reverts to one-shot (enqueue + exit on every
 # wake) and never double-triages - and never runs the costly provably-working read.
 STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge
+# Post-resume re-baseline (resume_check below): how long, in AWAKE seconds after a
+# detected host resume, a redraw of a pane already classified before the suspend
+# keeps that classification; the smallest suspended-time growth read as a resume;
+# and the loop-to-loop wall gap past POLL that triggers an in-process clock read.
+RESUME_REBASE_SECS=${FM_RESUME_REBASE_SECS:-1800}
+RESUME_MIN_SUSPEND_SECS=${FM_RESUME_MIN_SUSPEND_SECS:-120}
+RESUME_GAP_SECS=${FM_RESUME_GAP_SECS:-60}
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -3773,6 +3780,106 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   wake "$reason"
 }
 
+# Post-resume re-baseline. A host suspend freezes every pane, and on resume the
+# terminal client re-attaches and re-renders, so a pane already classified before
+# the suspend shows a NEW hash with nothing new in it - and the backbone used to
+# treat each one as a fresh stale pane and wake. resume_check reads the host's
+# suspended-time total (boot clock minus awake clock); growth past
+# RESUME_MIN_SUSPEND_SECS since the last recorded reading opens a re-baseline
+# window of RESUME_REBASE_SECS awake seconds. resume_rebase_mark snapshots, once
+# per window per endpoint, whether the pane was idle and classified at its last
+# pre-suspend hash, plus its status-log signature. resume_rebase_applies then lets
+# that endpoint's next hash change carry the old classification over silently.
+# Anything that could be new still takes the ordinary path: a busy pane (which
+# also drops the snapshot), a status append, a blocking dialog, a usage-limit
+# notice, a pane not classified before the suspend, or an expired window.
+# An unreadable clock, or a platform whose boot clock does not count suspended
+# time, reads as no suspend, which is the unchanged behavior.
+resume_clock_read() {  # sets RESUME_AWAKE and RESUME_SUSPENDED; 1 when unavailable
+  local reading awake suspended extra
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_TEST_WATCH_RESUME_CLOCK:-}" ]; then
+    reading=$(cat "$FM_TEST_WATCH_RESUME_CLOCK" 2>/dev/null) || reading=
+  else
+    reading=$(python3 -I -c 'import time
+a = time.monotonic()
+b = time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+print(int(a), max(0, int(b - a)))' 2>/dev/null) || reading=
+  fi
+  read -r awake suspended extra <<<"$reading"
+  [ -z "$extra" ] && resume_numeric "$awake" && resume_numeric "$suspended" || return 1
+  RESUME_AWAKE=$awake
+  RESUME_SUSPENDED=$suspended
+}
+
+resume_numeric() {  # <value>; 0 when a plain non-negative integer
+  case $1 in ''|*[!0-9]*) return 1 ;; esac
+}
+
+# 0 when the wall gap since the previous loop pass shows this process itself was
+# frozen: more than POLL plus RESUME_GAP_SECS. A fractional POLL counts by its
+# whole seconds and a non-numeric one as the 15-second default, as
+# fm_poll_derived_grace reads it; a non-numeric gap never reads as frozen.
+resume_frozen() {  # <wall-now>
+  local poll=${POLL%%.*}
+  resume_numeric "$poll" || poll=15
+  resume_numeric "$RESUME_GAP_SECS" || return 1
+  [ $(($1 - RESUME_LAST_WALL)) -gt $((10#$poll + 10#$RESUME_GAP_SECS)) ]
+}
+
+resume_check() {
+  local prev grew
+  resume_numeric "$RESUME_REBASE_SECS" && resume_numeric "$RESUME_MIN_SUSPEND_SECS" || return 0
+  [ "$((10#$RESUME_REBASE_SECS))" -gt 0 ] || return 0
+  resume_clock_read || return 0
+  prev=$(cat "$STATE/.resume-clock" 2>/dev/null) || prev=
+  printf '%s\n' "$RESUME_SUSPENDED" > "$STATE/.resume-clock" 2>/dev/null || return 0
+  resume_numeric "$prev" || return 0
+  # A smaller total is a reboot: the new reading is recorded and nothing opens.
+  grew=$((RESUME_SUSPENDED - prev))
+  [ "$grew" -ge "$((10#$RESUME_MIN_SUSPEND_SECS))" ] || return 0
+  printf '%s %s\n' "$RESUME_AWAKE" "$((RESUME_AWAKE + 10#$RESUME_REBASE_SECS))" \
+    > "$STATE/.resume-rebase-pending" 2>/dev/null || return 0
+  triage_log "host resume detected (suspended ${grew}s): panes classified before the suspend keep that classification through a redraw for ${RESUME_REBASE_SECS}s awake"
+}
+
+resume_status_sig() {  # <task>
+  local sig
+  sig=$(cksum 2>/dev/null < "$STATE/$1.status") || sig=absent
+  printf '%s' "${sig// /:}"
+}
+
+resume_rebase_mark() {  # <window-key> <task> <prev-hash> <busy_now>
+  local key=$1 mf start deadline extra eligible=0
+  mf="$STATE/.resume-rebase-$key"
+  if [ "$4" -eq 0 ]; then
+    [ ! -e "$mf" ] || rm -f "$mf"
+    return 0
+  fi
+  [ -e "$STATE/.resume-rebase-pending" ] || return 0
+  read -r start deadline extra < "$STATE/.resume-rebase-pending" 2>/dev/null || return 0
+  [ "$(cut -d' ' -f1 "$mf" 2>/dev/null)" != "$start" ] || return 0
+  if [ -n "$3" ] && [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" = "$3" ]; then
+    eligible=1
+  fi
+  printf '%s %s %s %s\n' "$start" "$eligible" "$deadline" "$(resume_status_sig "$2")" > "$mf" 2>/dev/null || true
+}
+
+resume_rebase_applies() {  # <window-key> <task> <dialog-name> <capture>
+  local mf start eligible deadline sig extra
+  mf="$STATE/.resume-rebase-$1"
+  [ -e "$mf" ] || return 1
+  read -r start eligible deadline sig extra < "$mf" 2>/dev/null || return 1
+  [ "$eligible" = 1 ] && [ -z "$3" ] || return 1
+  resume_numeric "$start" && resume_numeric "$deadline" || return 1
+  case $4 in *[Uu]sage\ limit*) return 1 ;; esac
+  resume_clock_read || return 1
+  if [ "$RESUME_AWAKE" -lt "$start" ] || [ "$RESUME_AWAKE" -ge "$deadline" ]; then
+    rm -f "$mf"
+    return 1
+  fi
+  [ "$(resume_status_sig "$2")" = "$sig" ]
+}
+
 # Bound repeat first-sight alarms only when the semantic busy reader cannot
 # classify the pane, the recovery-grade endpoint probe confirms its agent is
 # still alive, AND the pane shows progress evidence inside one
@@ -5000,6 +5107,14 @@ while :; do
   # many per-window lookups below stop rescanning every meta file each time.
   fm_backend_meta_index_build "$STATE"
 
+  # Host-resume detection: once at process start, then only when this loop's
+  # wall gap shows the process itself was frozen (resume_check above).
+  resume_wall=$(date +%s)
+  if [ -z "${RESUME_LAST_WALL:-}" ] || resume_frozen "$resume_wall"; then
+    resume_check
+  fi
+  RESUME_LAST_WALL=$resume_wall
+
   # Opt-in fleet activity ledger (docs/fleet-ledger.md): pick up newly appended
   # status lines before this cycle can exit on a wake. Off costs one file test.
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" capture || true
@@ -5630,6 +5745,24 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    resume_rebase_mark "$key" "$task" "$prev" "$busy_now"
+    if [ "$h" != "$prev" ] && [ "$busy_now" -ne 0 ] \
+      && resume_rebase_applies "$key" "$task" "$dialog" "$tail40"; then
+      # A post-resume redraw of a pane classified before the suspend: the new
+      # hash inherits the old one's classification, stale count, escalation
+      # count and pause cadence, as if the pane had not changed. The one
+      # exception is a running wedge idle timer: its wall-clock age now
+      # includes the suspend, so it restarts here exactly as the hash change
+      # used to restart it, rather than escalating on the next poll.
+      printf '%s' "$h" > "$hf"
+      printf '%s' "$h" > "$sf"
+      if [ -e "$ssf" ]; then
+        clear_write_tracking "$key"
+        date +%s > "$ssf"
+      fi
+      triage_log "absorbed stale (post-resume redraw of a pane classified before the suspend): $w"
+      continue
+    fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
@@ -5856,6 +5989,8 @@ EOF
       fi
     fi
   done < <(recorded_windows)
+  # Every endpoint has its snapshot for the open re-baseline window now.
+  rm -f "$STATE/.resume-rebase-pending"
 
   # Collect a completed hygiene scan before launching another one. The report
   # child keeps endpoint/backlog reads out of the polling path. Only a home

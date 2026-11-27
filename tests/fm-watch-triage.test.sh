@@ -2571,6 +2571,171 @@ test_finished_parked_refusals_name_their_signal() {
   pass "finished-and-parked exemption is refused, with the refusing signal logged, for open decisions, blockers, background work, and unrecognised verdicts"
 }
 
+# --- post-resume re-baseline: a redraw of an already-classified pane ---------
+# A host suspend freezes every pane, and on resume the terminal re-renders, so a
+# pane firstmate already saw before the suspend comes back with a new hash and
+# nothing new in it. Each such redraw used to surface as a fresh stale pane. The
+# watcher reads its suspended-time total through FM_TEST_WATCH_RESUME_CLOCK
+# ("<awake-secs> <suspended-secs>") here; the recorded total is 0, so a reading
+# of 600 is a 10-minute suspend since the last poll and a reading of 0 is none.
+
+# A lane whose pane was idle and already classified at a pre-suspend hash; the
+# capture the watcher will read is <pane-text>. <status-line> empty leaves the
+# lane with no status log, which routes it down the non-terminal path.
+resume_fixture() {  # <name> <pane-text> <status-line> <suspended-secs>
+  local name=$1 text=$2 line=$3 suspended=$4 dir state key
+  dir=$(make_case "$name"); state="$dir/state"
+  printf 'window=%s\nkind=ship\n' "test:fm-resume" > "$state/resume.meta"
+  if [ -n "$line" ]; then
+    printf '%s\n' "$line" > "$state/resume.status"
+    printf '%s' "$(seen_sig "$state/resume.status")" > "$state/.seen-resume_status"
+  fi
+  key=$(watch_window_key "test:fm-resume")
+  printf '%s' "$(hash_text 'rendered before the suspend')" > "$state/.hash-$key"
+  printf '%s' "$(hash_text 'rendered before the suspend')" > "$state/.stale-$key"
+  printf '3\n' > "$state/.count-$key"
+  printf '%s' "$text" > "$dir/pane.txt"
+  printf '0\n' > "$state/.resume-clock"
+  printf '5000 %s\n' "$suspended" > "$dir/clock"
+  printf '%s\n' "$dir"
+}
+
+# One watcher round over a resume fixture. `exit` requires it to surface and
+# exit; `absorb` requires it to survive three whole poll cycles. 1 otherwise.
+# The watcher's stderr lands in <dir>/watch.err.
+resume_round() {  # <dir> <exit|absorb> [poll]
+  local dir=$1 mode=$2 poll=${3:-1} pid cycles=0
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW="test:fm-resume" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=grok \
+    FM_FAKE_CREW_STATE='state: unknown · source: none · no current-state source available' \
+    FM_TEST_WATCH_RESUME_CLOCK="$dir/clock" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_STATE_OVERRIDE="$dir/state" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_POLL="$poll" FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    "$WATCH" >> "$dir/watch.out" 2>> "$dir/watch.err" &
+  pid=$!
+  if [ "$mode" = exit ]; then
+    wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
+    return 0
+  fi
+  while [ "$cycles" -lt 3 ]; do
+    wait_poll_cycle "$dir/state" "$pid" 300 || { reap "$pid"; return 1; }
+    cycles=$((cycles + 1))
+  done
+  reap "$pid"
+}
+
+resume_stale_wakes() {  # <dir>
+  wedge_stale_wakes "$1/state" "test:fm-resume"
+}
+
+test_resume_redraw_of_a_surfaced_terminal_pane_is_absorbed() {
+  local dir key
+  dir=$(resume_fixture resume-terminal 'finished, awaiting review (redrawn)' \
+    'done: PR https://example.test/pr/3' 600)
+  resume_round "$dir" absorb \
+    || fail "a post-resume redraw of an already-surfaced terminal pane woke firstmate: $(cat "$dir/watch.out")"
+  [ "$(resume_stale_wakes "$dir")" -eq 0 ] || fail "a post-resume redraw queued a stale wake"
+  grep -Fq 'post-resume redraw' "$dir/state/.watch-triage.log" \
+    || fail "the absorbed redraw left no triage record"
+  key=$(watch_window_key "test:fm-resume")
+  [ "$(cat "$dir/state/.stale-$key")" = "$(hash_text 'finished, awaiting review (redrawn)')" ] \
+    || fail "the redrawn hash did not inherit the pre-suspend classification"
+  pass "after a host resume, a redraw of a terminal pane already surfaced before the suspend is absorbed"
+}
+
+test_resume_redraw_of_a_surfaced_nonterminal_pane_is_absorbed() {
+  local dir
+  dir=$(resume_fixture resume-nonterminal 'idle prompt (redrawn)' '' 600)
+  resume_round "$dir" absorb \
+    || fail "a post-resume redraw of an already-surfaced non-terminal pane woke firstmate: $(cat "$dir/watch.out")"
+  [ "$(resume_stale_wakes "$dir")" -eq 0 ] || fail "a post-resume non-terminal redraw queued a stale wake"
+  pass "after a host resume, a redraw of a non-terminal pane already surfaced before the suspend is absorbed"
+}
+
+# A wedge idle timer started before the suspend has a wall-clock age that
+# includes the suspend; carrying it over would escalate a possible wedge on the
+# very next poll. The redraw restarts it, as a hash change always did, and keeps
+# the escalation count.
+test_resume_redraw_restarts_the_wedge_idle_timer() {
+  local dir key since now
+  dir=$(resume_fixture resume-wedge-timer 'idle prompt (redrawn)' '' 600)
+  key=$(watch_window_key "test:fm-resume")
+  printf '1000\n' > "$dir/state/.stale-since-$key"
+  printf '2\n' > "$dir/state/.wedge-escalations-$key"
+  resume_round "$dir" absorb \
+    || fail "a post-resume redraw escalated a wedge on a pre-suspend idle timer: $(cat "$dir/watch.out")"
+  [ "$(resume_stale_wakes "$dir")" -eq 0 ] || fail "a post-resume redraw queued a stale or wedge wake"
+  since=$(cat "$dir/state/.stale-since-$key"); now=$(date +%s)
+  [ $((now - since)) -lt 60 ] || fail "the wedge idle timer was not restarted at the redraw (since=$since)"
+  [ "$(cat "$dir/state/.wedge-escalations-$key")" = 2 ] || fail "the redraw reset the wedge escalation count"
+  pass "after a host resume, a redraw restarts a pre-suspend wedge idle timer instead of escalating"
+}
+
+# Tests and operators may poll at a fractional interval; the per-pass check
+# for a frozen process must read it without an arithmetic error.
+test_resume_detection_tolerates_a_fractional_poll() {
+  local dir
+  dir=$(resume_fixture resume-fractional-poll 'idle prompt (redrawn)' '' 600)
+  resume_round "$dir" absorb 0.2 \
+    || fail "a post-resume redraw at a fractional poll did not survive three cycles: $(cat "$dir/watch.out" "$dir/watch.err")"
+  ! grep -q 'syntax error' "$dir/watch.err" \
+    || fail "the resume check failed on a fractional poll: $(cat "$dir/watch.err")"
+  [ "$(resume_stale_wakes "$dir")" -eq 0 ] || fail "a post-resume redraw at a fractional poll queued a stale wake"
+  pass "host-resume detection reads a fractional poll interval without an arithmetic error"
+}
+
+test_new_hash_without_a_suspend_still_surfaces() {
+  local dir
+  dir=$(resume_fixture resume-none 'finished, awaiting review (redrawn)' \
+    'done: PR https://example.test/pr/3' 0)
+  resume_round "$dir" exit || fail "a new pane hash with no suspend did not surface"
+  [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "a new pane hash with no suspend did not queue one stale wake"
+  pass "with no suspend, a new hash on a classified pane still surfaces exactly as before"
+}
+
+test_resume_usage_limit_notice_still_surfaces() {
+  local dir
+  dir=$(resume_fixture resume-usage-limit 'Your usage limit has reset · Press enter to continue' \
+    'done: PR https://example.test/pr/3' 600)
+  resume_round "$dir" exit || fail "a usage-limit notice that changed across a resume was absorbed"
+  [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "a usage-limit change across a resume did not queue a stale wake"
+  pass "after a host resume, a pane showing a usage-limit notice still surfaces"
+}
+
+test_resume_pane_not_classified_before_the_suspend_still_surfaces() {
+  local dir key
+  dir=$(resume_fixture resume-unclassified 'failed: tests red' 'done: PR https://example.test/pr/3' 600)
+  key=$(watch_window_key "test:fm-resume")
+  printf '%s' "$(hash_text 'an older render')" > "$dir/state/.stale-$key"
+  resume_round "$dir" exit || fail "a pane never classified before the suspend was absorbed after the resume"
+  [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "an unclassified pane did not queue a stale wake after the resume"
+  pass "after a host resume, a pane not yet classified before the suspend still surfaces"
+}
+
+test_resume_status_append_still_surfaces() {
+  local dir state
+  dir=$(resume_fixture resume-status 'rendered before the suspend' 'done: PR https://example.test/pr/3' 600)
+  state="$dir/state"
+  resume_round "$dir" absorb || fail "an unchanged pane woke right after the resume: $(cat "$dir/watch.out")"
+  printf 'working: addressing review\n' >> "$state/resume.status"
+  printf '%s' "$(seen_sig "$state/resume.status")" > "$state/.seen-resume_status"
+  printf 'addressing review' > "$dir/pane.txt"
+  resume_round "$dir" exit || fail "a pane change after a post-resume status append was absorbed"
+  [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "a post-resume status append did not leave one stale wake"
+  pass "after a host resume, a pane change that follows a status append still surfaces"
+}
+
+test_resume_window_expires_in_awake_time() {
+  local dir
+  dir=$(resume_fixture resume-expired 'rendered before the suspend' 'done: PR https://example.test/pr/3' 600)
+  resume_round "$dir" absorb || fail "an unchanged pane woke right after the resume: $(cat "$dir/watch.out")"
+  printf '%s 600\n' "$((5000 + 1800))" > "$dir/clock"
+  printf 'finished, awaiting review (redrawn)' > "$dir/pane.txt"
+  resume_round "$dir" exit || fail "a redraw past the re-baseline window was absorbed"
+  [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "a redraw past the re-baseline window did not queue a stale wake"
+  pass "a redraw once the re-baseline window has run out of awake time surfaces as before"
+}
+
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
 # Regression for the 2026-07 herdr false-surface incidents: a crew's own status
 # log gets no new entry once firstmate hands it to a no-mistakes validation
@@ -4147,6 +4312,15 @@ fm_test_run \
   test_finished_parked_is_off_without_the_switch \
   test_finished_parked_wedges_still_alarm \
   test_finished_parked_refusals_name_their_signal \
+  test_resume_redraw_of_a_surfaced_terminal_pane_is_absorbed \
+  test_resume_redraw_of_a_surfaced_nonterminal_pane_is_absorbed \
+  test_resume_redraw_restarts_the_wedge_idle_timer \
+  test_resume_detection_tolerates_a_fractional_poll \
+  test_new_hash_without_a_suspend_still_surfaces \
+  test_resume_usage_limit_notice_still_surfaces \
+  test_resume_pane_not_classified_before_the_suspend_still_surfaces \
+  test_resume_status_append_still_surfaces \
+  test_resume_window_expires_in_awake_time \
   test_stale_terminal_status_overridden_by_active_run \
   test_nonterminal_stale_provably_working_absorbed_then_escalated \
   test_wedge_escalation_marks_demand_deep_inspection_after_threshold \
