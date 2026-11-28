@@ -136,7 +136,9 @@
 # "reason", "owner_home_id", "version"}]}, replaced whole on each of its runs.
 # Right after the hold-back above, build merges each entry into `cards_to_fix`
 # as {key, task, problem, home, version} - task the key, problem the reason,
-# home the owner_home_id - skipping a key the build already holds back, so the
+# home the owner_home_id - skipping a key the build already holds back, and a
+# main-home key `bin/fm-captain-hold.sh open` reports is no longer an open
+# captain call (done or unheld; an absent or unreadable one is kept), so the
 # fault reaches main's CARDS TO FIX with its owning home, and
 # bin/fm-board-refresh.sh sends one held by another home to that home. The card
 # stays in `captains_call`, because bearings' keys are not the payload's and
@@ -146,8 +148,8 @@
 # `cards_to_fix_note` to say so and prints it on stderr, so its verdicts are
 # never dropped silently. `broken-verdicts` prints what build would merge, as
 # {"cards": [...]} plus a "note" when it merges nothing for that reason; the
-# refresher folds it into its fingerprint, so a new or stale file rebuilds the
-# board.
+# refresher folds it into its fingerprint, so a new or stale file, or a call
+# closing, rebuilds the board.
 #
 # The validator's reservation scope must equal the adapter's reconcile
 # classification scope, which is all card types because the captured payload
@@ -564,10 +566,9 @@ hold_back_undecided() {  # <undecided-lines>  (payload on stdin)
     | if .cards_to_fix == [] then del(.cards_to_fix) else . end'
 }
 
-# The bearings verdicts build merges, as {"cards": [...]} plus a "note" when a
-# present file is stale or not the agreed shape (see BROKEN VERDICTS FROM
-# BEARINGS in the header).
-broken_verdicts() {
+# The verdicts board-broken.json carries, as {"cards": [...]} plus a "note"
+# when a present file is stale or not the agreed shape.
+broken_verdicts_file() {
   local file="$STATE/board-broken.json" max="${FM_BOARD_BROKEN_MAX_AGE:-1800}"
   if [ ! -e "$file" ]; then
     printf '{"cards":[]}\n'
@@ -586,6 +587,24 @@ broken_verdicts() {
     else {cards: [], note: "board-broken.json is not the agreed {as_of, cards: [{key, reason, owner_home_id, version}]} shape, so its broken card verdicts were not merged"} end
   ' "$file" 2>/dev/null \
     || printf '{"cards":[],"note":"board-broken.json is not readable JSON, so its broken card verdicts were not merged"}\n'
+}
+
+# The bearings verdicts build merges (see BROKEN VERDICTS FROM BEARINGS in the
+# header): the file's verdicts less any for a main-home task that
+# `bin/fm-captain-hold.sh open` reports is no longer an open captain call.
+broken_verdicts() {
+  local verdicts key closed='' rc
+  verdicts=$(broken_verdicts_file)
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    rc=0
+    "$SCRIPT_DIR/fm-captain-hold.sh" open "$key" --distinguish-absent >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 1 ] || closed=$closed$key$'\n'
+  done < <(printf '%s\n' "$verdicts" | jq -r '.cards[] | select(.owner_home_id == "main") | .key')
+  [ -n "$closed" ] || { printf '%s\n' "$verdicts"; return 0; }
+  printf '%s\n' "$verdicts" | jq -c --arg closed "$closed" '
+    ($closed | split("\n") | map(select(length > 0))) as $c
+    | .cards |= map(select(.owner_home_id != "main" or (.key as $k | $c | index($k) | not)))'
 }
 
 # Merge <verdicts> (broken_verdicts output) into `cards_to_fix`, once per key
