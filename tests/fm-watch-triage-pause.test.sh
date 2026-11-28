@@ -128,6 +128,60 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   pass "a declared pause is absorbed on first sight, then re-surfaced as a recheck past the threshold, never wedge-escalated"
 }
 
+# --- a declared pause's recheck cadence counts awake time only ----------------
+# A host suspend freezes every worker along with firstmate, so suspended time is
+# not time the wait could have resolved in. The watcher records each suspend it
+# detects (its suspended-time total read here through FM_TEST_WATCH_RESUME_CLOCK,
+# "<awake-secs> <suspended-secs>", against a recorded total of 0), and the paused
+# cadence subtracts recorded suspends that fall inside the pause. A pause whose
+# status is 500s old across a 400s suspend has been awake 100s, under the 240s
+# cadence; with no suspend it is due. The post-resume redraw window is off, so the
+# ledger must still be kept without it.
+awake_pause_round() {  # <name> <suspended-secs> -> dir; watch.out holds any wake
+  local name=$1 suspended=$2 dir state key back sig pid cycles=0
+  dir=$(make_case "$name"); state="$dir/state"
+  printf 'idle, holding for upstream' > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\n' "test:fm-held" > "$state/held.meta"
+  printf 'paused: holding for the upstream tool release\n' > "$state/held.status"
+  back=$(( $(date +%s) - 500 ))
+  if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$state/held.status"
+  else touch -m -d "@$back" "$state/held.status"; fi
+  sig=$(seen_sig "$state/held.status"); printf '%s' "$sig" > "$state/.seen-held_status"
+  key=$(watch_window_key "test:fm-held")
+  printf '%s' "$(hash_text 'idle, holding for upstream')" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '0\n' > "$state/.resume-clock"
+  printf '5000 %s\n' "$suspended" > "$dir/clock"
+  PATH="$dir/fakebin:$PATH" FM_FAKE_TMUX_WINDOW="test:fm-held" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=zsh \
+    FM_FAKE_CREW_STATE='state: paused · source: status-log · holding for the upstream tool release' \
+    FM_TEST_WATCH_RESUME_CLOCK="$dir/clock" FM_RESUME_REBASE_SECS=0 \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_PAUSE_RESURFACE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$dir/watch.out" 2> "$dir/watch.err" &
+  pid=$!
+  while [ "$cycles" -lt 3 ]; do
+    wait_poll_cycle "$state" "$pid" 300 || break
+    cycles=$((cycles + 1))
+  done
+  reap "$pid"
+  printf '%s\n' "$dir"
+}
+
+test_paused_recheck_cadence_skips_suspended_time() {
+  local dir
+  dir=$(awake_pause_round paused-awake-suspended 400)
+  [ ! -s "$dir/watch.out" ] \
+    || fail "a pause awake only 100s of its 500s rechecked at a 240s cadence: $(cat "$dir/watch.out")"
+  [ ! -s "$dir/state/.wake-queue" ] || fail "a pause mostly spent suspended enqueued a recheck"
+  [ -s "$dir/state/.resume-suspends" ] || fail "the suspend was not recorded with the redraw window off"
+  dir=$(awake_pause_round paused-awake-control 0)
+  grep -F 'stale: test:fm-held' "$dir/watch.out" >/dev/null \
+    || fail "a pause awake its whole 500s did not recheck at a 240s cadence: $(cat "$dir/watch.out" "$dir/watch.err")"
+  grep -F 'awaiting external' "$dir/watch.out" >/dev/null || fail "the control recheck lost its pause reason"
+  pass "a declared pause's recheck cadence counts awake time: a suspend inside the pause does not make it due"
+}
+
 # Own background work is a declared wait using the same existing paused verb.
 # This intentionally keeps the first-sight alert, then uses the long cadence.
 # The backend/current-state fixtures are not live-harness evidence.
@@ -2075,6 +2129,7 @@ fm_test_run \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
   test_nonterminal_stale_paused_absorbed_then_resurfaced \
+  test_paused_recheck_cadence_skips_suspended_time \
   test_declared_wait_surfaces_superseding_state \
   test_superseded_wait_check_is_opt_in \
   test_superseded_wait_check_skips_away_mode \
