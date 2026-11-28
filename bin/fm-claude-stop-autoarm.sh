@@ -266,6 +266,42 @@ case "$PROMPT_ID" in *[!A-Za-z0-9._-]*) PROMPT_ID= ;; esac
 # --- scope: genuine primary checkout only -----------------------------------
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
+HOOK_SESSION=
+if [ -n "$PAYLOAD" ] && command -v jq >/dev/null 2>&1; then
+  HOOK_SESSION=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // empty | strings' 2>/dev/null || true)
+fi
+case "$HOOK_SESSION" in
+  *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
+esac
+
+# --- pending record: this firing has started but not yet decided -------------
+# The gates below and the generation claim can take seconds on a loaded host,
+# longer than the synchronous guard's claim wait, so the guard firing on this
+# same Stop could block a stop this firing is about to recover. Record
+# state/.claude-autoarm-pending first: line 1 is "pid=<pid> session=<id>" and
+# line 2 this process's fm_pid_identity. The guard (bin/fm-turnend-guard.sh
+# --claude) only extends its wait while the named process is alive, matches
+# its identity, and belongs to the guard's own session; it never allows a stop
+# on this record alone. The record is cleared once the claim is taken or when
+# this firing exits, so a firing that stands down or dies leaves no wait.
+PENDING_FILE="$STATE/.claude-autoarm-pending"
+autoarm_pending_clear() {
+  local recorded
+  [ -n "$HOOK_SESSION" ] || return 0
+  recorded=$(sed -n '1s/^pid=\([0-9][0-9]*\) .*$/\1/p' "$PENDING_FILE" 2>/dev/null || true)
+  [ "$recorded" != "$$" ] || rm -f "$PENDING_FILE" 2>/dev/null || true
+}
+if [ -n "$HOOK_SESSION" ]; then
+  PENDING_IDENTITY=$(fm_pid_identity "$$" 2>/dev/null || true)
+  if [ -n "$PENDING_IDENTITY" ] \
+    && printf 'pid=%s session=%s\n%s\n' "$$" "$HOOK_SESSION" "$PENDING_IDENTITY" > "$PENDING_FILE.$$" 2>/dev/null \
+    && mv -f "$PENDING_FILE.$$" "$PENDING_FILE" 2>/dev/null; then
+    trap 'autoarm_pending_clear' EXIT
+  else
+    rm -f "$PENDING_FILE.$$" 2>/dev/null || true
+  fi
+fi
+
 # --- identity: only the lock-owning session's hooks may arm ------------------
 # A prior session may have died after leaving its harness identity in .lock.
 # Use the shared fm_session_lock_pid_blocks_reclaim verdict to recognize only
@@ -398,18 +434,12 @@ SESSION_ID=$(fm_session_lock_recorded_session_id "$STATE" 2>/dev/null || true)
 # pre-generation build (or the guard's own terminal-check), which the legacy
 # shim defers to while genuinely deciding and reclaims once when proven
 # abandoned.
-# The payload's session_id names the Claude session this firing belongs to,
-# which is the session Claude delivers its exit-2 rewake to, so a claim an
-# earlier session took stops deferring this one (fm_autoarm_claim_open). No
-# payload, no jq, or an id the ledger cannot carry means no session, which
-# keeps the claim's previous behavior.
-HOOK_SESSION=
-if [ -n "$PAYLOAD" ] && command -v jq >/dev/null 2>&1; then
-  HOOK_SESSION=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // empty | strings' 2>/dev/null || true)
-fi
-case "$HOOK_SESSION" in
-  *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
-esac
+# The payload's session_id (HOOK_SESSION, read before the identity gate)
+# names the Claude session this firing belongs to, which is the session Claude
+# delivers its exit-2 rewake to, so a claim an earlier session took stops
+# deferring this one (fm_autoarm_claim_open). No payload, no jq, or an id the
+# ledger cannot carry means no session, which keeps the claim's previous
+# behavior.
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
 fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
 CLAIM_RC=$?
@@ -422,6 +452,9 @@ if [ "$CLAIM_RC" -ne 0 ]; then
 fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
+# The generation claim now proves recovery under way, so the pending record
+# has done its job.
+autoarm_pending_clear
 
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
 # this generation. Success means this generation's translation WINS and the
