@@ -1126,6 +1126,93 @@ test_wedge_threshold_validating_run_is_off_until_armed() {
   pass "with config/wedge-defer-validating absent a running validation keeps the unchanged ladder, wording and reads"
 }
 
+# A process table standing in for a pane's tree, served by a fake `ps` that
+# answers only the watcher's process-table query and passes every other call to
+# the real one. Each <pid> <ppid> <etime> line is fixed, so every age the
+# consult reads is exact however loaded the host is. Pane root 100 and the agent
+# 101 it started at once have run two days.
+fake_ps_table() {  # <fakebin> <table-line>...
+  local fakebin=$1 real
+  shift
+  real=$(command -v ps)
+  printf '%s\n' '100 1 2-00:00:00' '101 100 2-00:00:00' "$@" > "$fakebin/ps.table"
+  cat > "$fakebin/ps" <<SH
+#!/usr/bin/env bash
+if [ "\$*" = '-A -o pid= -o ppid= -o etime=' ]; then
+  cat '$fakebin/ps.table'
+  exit 0
+fi
+exec '$real' "\$@"
+SH
+  chmod +x "$fakebin/ps"
+}
+
+# The pane's agent waits on its own tool command, so the pane repaints nothing:
+# while that command is young the wedge timer resets with no wake and no count,
+# and with the consult turned off the same tree escalates unchanged.
+test_wedge_threshold_defers_to_a_young_tool_command() {
+  local dir state fakebin out capture window key n verdict
+  window="test:fm-wedge"; key=$(watch_window_key "$window")
+  verdict='state: working · source: pane · idle'
+  export FM_FAKE_TMUX_PANE_PID=100
+
+  dir=$(wedge_threshold_fixture tool-young 'working: running the suite' 0)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  fake_ps_table "$fakebin" '102 101 01:45'
+  n=1
+  while [ "$n" -le 3 ]; do
+    wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" absorb \
+      || fail "a young tool command wedge-escalated at threshold $n: $(cat "$out")"
+    n=$((n + 1))
+  done
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] \
+    || fail "a young tool command queued a stale wake: $(cat "$state/.wake-queue")"
+  [ ! -e "$state/.wedge-escalations-$key" ] \
+    || fail "a young tool command counted a wedge escalation"
+  grep -F 'tool command running 105s' "$state/.watch-triage.log" >/dev/null \
+    || fail "the deferral did not name the running tool command: $(cat "$state/.watch-triage.log")"
+
+  dir=$(wedge_threshold_fixture tool-off 'working: running the suite' 0)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  fake_ps_table "$fakebin" '102 101 01:45'
+  FM_WEDGE_TOOL_DEFER_SECS=0 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" exit \
+    || fail "with the consult off a young tool command stopped escalating: $(cat "$out")"
+  unset FM_FAKE_TMUX_PANE_PID
+  grep -F 'possible wedge, escalation 1' "$out" >/dev/null \
+    || fail "with the consult off the escalation lost its wording: $(cat "$out")"
+  pass "a pane waiting on its own young tool command resets the wedge timer, and FM_WEDGE_TOOL_DEFER_SECS=0 turns that off"
+}
+
+# The deferral is bounded by the command's own age: a command past the default
+# 600s bound, an old command whose own later child is young, a pane with nothing
+# but the agent's launch chain, a command younger than the start margin, and an
+# unreadable pane root all escalate with the unchanged wording.
+test_wedge_threshold_escalates_past_the_tool_command_bound() {
+  local dir state fakebin out capture window verdict spec name root rows
+  window="test:fm-wedge"
+  verdict='state: working · source: pane · idle'
+  for spec in "old|100|102 101 11:40" \
+    "nested|100|102 101 11:40;103 102 00:40" \
+    "launcher|100|102 101 2-00:00:00" \
+    "fresh|100|102 101 00:10" \
+    "unreadable||102 101 01:45"; do
+    IFS='|' read -r name root rows <<< "$spec"
+    dir=$(wedge_threshold_fixture "tool-$name" 'working: running the suite' 0)
+    state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    IFS=';' read -r -a rows <<< "$rows"
+    fake_ps_table "$fakebin" "${rows[@]}"
+    FM_FAKE_TMUX_PANE_PID=$root \
+      wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" exit \
+      || fail "a $name pane did not escalate past the tool-command bound: $(cat "$out")"
+    grep -F 'possible wedge, escalation 1' "$out" >/dev/null \
+      || fail "a $name pane lost the escalation wording: $(cat "$out")"
+    if grep -F 'tool command running' "$state/.watch-triage.log" >/dev/null 2>&1; then
+      fail "a $name pane deferred on a tool command: $(cat "$state/.watch-triage.log")"
+    fi
+  done
+  pass "a tool command past its bound, a young child of an old command, a bare launch chain, a command under the start margin, and an unreadable pane all escalate unchanged"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -1146,4 +1233,6 @@ fm_test_run \
   test_wedge_defer_refuses_a_half_filled_wait_record \
   test_wedge_threshold_defers_to_an_executing_validation_run \
   test_wedge_threshold_escalates_when_no_run_is_executing \
-  test_wedge_threshold_validating_run_is_off_until_armed
+  test_wedge_threshold_validating_run_is_off_until_armed \
+  test_wedge_threshold_defers_to_a_young_tool_command \
+  test_wedge_threshold_escalates_past_the_tool_command_bound
