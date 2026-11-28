@@ -1473,19 +1473,56 @@ The script header owns the transcript read, the state file, and the block messag
 
 ## Self-update source (config/self-update-source)
 
-The optional local, gitignored `config/self-update-source` changes where `/updatefirstmate` takes the running firstmate from, and nothing else.
+The optional local, gitignored `config/self-update-source` changes where `/updatefirstmate` takes the running firstmate from, and, only with its `auto` flag, lets the watcher run that update by itself.
 It suits a home that runs its own fixes before upstream merges them, by following a branch that holds upstream's default branch plus those fixes, for example a `carry` branch on a fork.
-It holds one line, `<remote> <branch>`, for example `fork carry`, naming a remote that already exists in this repository and a branch on that remote.
+It holds one line, `<source> <branch> [rebuilt] [auto]`, for example `fork carry`.
+`<source>` is a remote that already exists in this repository, or a URL or absolute path that git can fetch from; any value that contains `:` or starts with `/` is read as a URL.
+A remote's branch is fetched into `refs/remotes/<remote>/<branch>`, and a URL's into `refs/fm-self-update/<branch>`.
+The two flags may come in either order, each at most once.
 When the file is absent, `/updatefirstmate` fast-forwards from `origin` exactly as before.
 
-When it is present, [`bin/fm-update.sh`](../bin/fm-update.sh) fetches only that branch and fast-forwards the primary to it under the same guards as the origin path: a dirty, off-default, or diverged primary is skipped and left untouched, so the named branch must only ever move forward.
+When it is present, [`bin/fm-update.sh`](../bin/fm-update.sh) fetches only that branch and fast-forwards the primary to it under the same guards as the origin path: a dirty, off-default, or diverged primary is skipped and left untouched, so without `rebuilt` the named branch must only ever move forward.
 Local secondmate homes then advance to the primary's resulting default-branch commit, the same commit the startup secondmate sync follows, and a standalone-clone home that lacks that commit imports it from the primary first.
 A remote secondmate's host runs its own update against its own code root, so a remote home follows the named branch only when that code root has the same file; otherwise it keeps following its own origin.
 Worker spawns, review diffs, the cleanup landed-work test, lint, and default-branch detection keep using `origin`, so work started in this home still branches from, and is judged against, upstream.
-An unreadable or malformed file, an unknown remote, or an invalid branch name stops the whole update before anything moves and names the file; it never falls back to `origin`.
+An unreadable or malformed file, an unknown remote, an unknown flag, or an invalid branch name stops the whole update before anything moves and names the file; it never falls back to `origin`.
 The file is per home and is not inherited by secondmate homes.
 To stop following the branch, remove the file; a primary already ahead of `origin` is then reported as diverged until it is brought back by hand.
 The script's header owns the exact parsing and the per-home outcome lines.
+
+### Rebuilt branches (`rebuilt`)
+
+Add `rebuilt` when the branch is rebuilt and force-pushed rather than only moved forward, for example a fork's `main` that is replayed onto upstream after each landing.
+The primary, and each local secondmate home, then also moves to a branch that is not a fast-forward of its tip, but only when all of these hold:
+
+- Its tracked files are clean; gitignored operational directories do not count.
+- The primary is on its default branch.
+- Every commit it holds beyond the branch has a commit on the branch with the same patch id or, for a patch that was reworked while it was replayed, the same subject.
+
+The old tip is first saved as the branch `backup/home-main-pre-<short target commit>`.
+A secondmate home whose tip is not already in that branch saves it as `backup/home-<id>-pre-<short target commit>` instead.
+An existing backup branch is reused only when it already holds the old tip; it is never moved.
+Then `git reset --keep` moves the home; it never stashes, forces, or writes a merge commit.
+When any condition fails, the home stays where it is and the update reports it as diverged with the plain reason, for example the home commit the branch lacks.
+[`bin/fm-ff-lib.sh`](../bin/fm-ff-lib.sh) `ff_rebuilt_move` owns the proof, the backup, and the move.
+
+### Following automatically (`auto`)
+
+Add `auto` to have the watcher run the whole `/updatefirstmate` path each time the branch moves, so a running session picks up new fixes without a restart.
+On every check sweep, [`bin/fm-self-follow.sh`](../bin/fm-self-follow.sh) reads the branch's commit with one bounded `git ls-remote`.
+When that commit is new, it runs the update once, in the background: it moves the primary and the local secondmates, restarts the second mates the update lists, and sends the re-read message to those it cannot restart.
+Main then gets one notification that names the primary's old and new commits and whether `AGENTS.md`, `bin/`, or `.agents/skills/` changed, in which case the running first mate must re-read `AGENTS.md`.
+The notification also names any backup branch and each second mate's outcome.
+A refused move is the same single notification with the reason, and it restarts no one.
+Each commit is tried at most once, so a refused commit is not retried; the next move of the branch is tried in turn, and a manual `/updatefirstmate` can still be run at any time.
+An opted-in file that is unusable, a branch that cannot be read for three checks in a row, and an update that stopped without reporting each produce one notification.
+Without `auto`, nothing runs by itself.
+
+For example, a home that follows its fork's rebuilt `main` through an existing remote `fork` uses:
+
+```text
+fork main rebuilt auto
+```
 
 ## Secondmate routes (data/secondmates.md)
 

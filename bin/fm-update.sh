@@ -7,11 +7,21 @@
 #
 # Self-update source. The optional local, gitignored, not-inherited
 # $FM_HOME/config/self-update-source replaces origin as the source for this
-# command ONLY. It holds one line, "<remote> <branch>", naming a remote that
-# already exists in this repository and a branch on it (for example a fork
-# branch carrying unmerged fixes on top of upstream). When it is present:
+# command ONLY. It holds one line, "<source> <branch> [rebuilt] [auto]": a
+# remote that already exists in this repository or a URL, and a branch on it
+# (for example a fork branch carrying unmerged fixes on top of upstream).
+# bin/fm-self-update-source-lib.sh is its one reader. When it is present:
 #   - the primary fetches exactly that branch into refs/remotes/<remote>/<branch>
-#     and fast-forwards to it under the same guards as the origin path;
+#     (refs/fm-self-update/<branch> for a URL) and fast-forwards to it under the
+#     same guards as the origin path;
+#   - with the "rebuilt" flag, a primary or local secondmate that is not a
+#     fast-forward of that branch still moves to it when it is clean, the
+#     primary is on its default branch, and every commit it holds beyond the
+#     branch is there by patch id or subject: the old tip is saved as a backup
+#     branch first, then reset --keep moves it (bin/fm-ff-lib.sh ff_rebuilt_move);
+#     otherwise it is skipped as diverged with the refusal reason;
+#   - the "auto" flag changes nothing here: it lets bin/fm-self-follow.sh run
+#     this command from the watcher whenever the branch moves;
 #   - local secondmates advance to the primary's resulting default-branch commit
 #     (the same commit the startup secondmate sync follows), importing it from
 #     the primary first when a standalone clone lacks it;
@@ -20,10 +30,12 @@
 #     home follows the source only when that code root has the same file.
 # Absent, behaviour is exactly the origin path. A present but unreadable or
 # malformed file, an unknown remote, or an invalid branch name stops the whole
-# update before anything moves; it never falls back to origin. Nothing else
-# reads the file: worker spawns, review diffs, the cleanup landed-work test,
-# lint, and default-branch detection keep using origin. The fast-forward-only
-# guards still apply, so the named branch must only ever move forward.
+# update before anything moves; it never falls back to origin. Only this
+# command and bin/fm-self-follow.sh read the file: worker spawns, review diffs,
+# the cleanup landed-work test, lint, and default-branch detection keep using
+# origin. Without "rebuilt" the
+# fast-forward-only guards still apply, so the named branch must only ever move
+# forward.
 #
 # Local homes are treehouse worktrees or standalone clones; remote routes update
 # their configured code root on that host and then fast-forward the persistent
@@ -110,64 +122,33 @@ fi
 # --- self-update source ----------------------------------------------------
 
 SELF_UPDATE_SOURCE_FILE="$FM_HOME/config/self-update-source"
-SELF_UPDATE_REMOTE=""
-SELF_UPDATE_BRANCH=""
+# shellcheck source=bin/fm-self-update-source-lib.sh
+. "$SCRIPT_DIR/fm-self-update-source-lib.sh"
 
-self_update_source_refuse() {  # <reason>
-  echo "error: $SELF_UPDATE_SOURCE_FILE: $1; fix it or remove it to update from origin" >&2
+# Absent leaves SELF_UPDATE_SOURCE empty (the origin path); anything present but
+# unusable stops the whole update before anything moves.
+if ! fm_self_update_source_read "$SELF_UPDATE_SOURCE_FILE" "$FM_ROOT"; then
+  echo "error: $SELF_UPDATE_SOURCE_FILE: $SELF_UPDATE_ERROR; fix it or remove it to update from origin" >&2
   exit 1
-}
-
-# Parse config/self-update-source into SELF_UPDATE_REMOTE and SELF_UPDATE_BRANCH.
-# Absent leaves both empty (the origin path); anything present but unusable exits.
-read_self_update_source() {
-  local content remote branch extra lines
-  [ -e "$SELF_UPDATE_SOURCE_FILE" ] || [ -L "$SELF_UPDATE_SOURCE_FILE" ] || return 0
-  if [ -L "$SELF_UPDATE_SOURCE_FILE" ] || [ ! -f "$SELF_UPDATE_SOURCE_FILE" ] \
-    || [ ! -r "$SELF_UPDATE_SOURCE_FILE" ]; then
-    self_update_source_refuse "not a readable regular file"
-  fi
-  content=$(cat "$SELF_UPDATE_SOURCE_FILE") || self_update_source_refuse "cannot be read"
-  lines=$(printf '%s\n' "$content" | grep -c '')
-  [ "$lines" -eq 1 ] || self_update_source_refuse "expected exactly one line \"<remote> <branch>\""
-  case "$content" in
-    *[[:cntrl:]]*) self_update_source_refuse "contains a control character" ;;
-  esac
-  read -r remote branch extra <<EOF
-$content
-EOF
-  if [ -z "$remote" ] || [ -z "$branch" ] || [ -n "$extra" ]; then
-    self_update_source_refuse "expected exactly one line \"<remote> <branch>\""
-  fi
-  case "$remote" in
-    -*|*/*) self_update_source_refuse "invalid remote name '$remote'" ;;
-  esac
-  git -C "$FM_ROOT" remote get-url "$remote" >/dev/null 2>&1 \
-    || self_update_source_refuse "remote '$remote' does not exist in $FM_ROOT"
-  case "$branch" in
-    -*) self_update_source_refuse "invalid branch name '$branch'" ;;
-  esac
-  git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 \
-    || self_update_source_refuse "invalid branch name '$branch'"
-  SELF_UPDATE_REMOTE=$remote
-  SELF_UPDATE_BRANCH=$branch
-}
-
-read_self_update_source
+fi
 
 # --- main firstmate repo ---------------------------------------------------
 
 reread_firstmate="no"
-if [ -n "$SELF_UPDATE_REMOTE" ]; then
-  echo "self-update source: $SELF_UPDATE_REMOTE $SELF_UPDATE_BRANCH (config/self-update-source)"
-  primary_base="refs/remotes/$SELF_UPDATE_REMOTE/$SELF_UPDATE_BRANCH"
-  if git -C "$FM_ROOT" fetch --quiet --no-tags "$SELF_UPDATE_REMOTE" \
-    "+refs/heads/$SELF_UPDATE_BRANCH:$primary_base" 2>/dev/null; then
-    ff_target "$FM_ROOT" "firstmate" "$primary_base" no no
+if [ -n "$SELF_UPDATE_SOURCE" ]; then
+  self_update_flags=""
+  [ "$SELF_UPDATE_REBUILT" = no ] || self_update_flags="$self_update_flags rebuilt"
+  [ "$SELF_UPDATE_AUTO" = no ] || self_update_flags="$self_update_flags auto"
+  echo "self-update source: $SELF_UPDATE_SOURCE $SELF_UPDATE_BRANCH$self_update_flags (config/self-update-source)"
+  # The opt-in rebuilt flag lets the primary, and the local secondmates that then
+  # follow it, move to a rebuilt branch (bin/fm-ff-lib.sh ff_rebuilt_move).
+  [ "$SELF_UPDATE_REBUILT" = no ] || FF_REBUILT_ALLOWED=yes
+  if fm_self_update_source_fetch "$FM_ROOT"; then
+    ff_target "$FM_ROOT" "firstmate" "$SELF_UPDATE_REF" no no
   else
     FF_STATUS="skipped"
     FF_INSTR=""
-    echo "firstmate: skipped: fetch of $SELF_UPDATE_REMOTE $SELF_UPDATE_BRANCH failed"
+    echo "firstmate: skipped: fetch of $SELF_UPDATE_SOURCE $SELF_UPDATE_BRANCH failed"
   fi
 else
   ff_target "$FM_ROOT" "firstmate" origin no no
@@ -257,7 +238,7 @@ fm_ff_after_secondmate_settled() {  # <id> <home> <window> <status> <instr>
 # The local secondmate target: origin by default, or the primary's resulting
 # default-branch commit under a configured self-update source (see header).
 secondmate_base=origin
-if [ -n "$SELF_UPDATE_REMOTE" ]; then
+if [ -n "$SELF_UPDATE_SOURCE" ]; then
   if secondmate_base=$(primary_head_commit "$FM_ROOT"); then
     FF_IMPORT_FROM="$FM_ROOT"
   else

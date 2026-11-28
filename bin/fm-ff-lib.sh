@@ -37,6 +37,10 @@
 # happens after an upstream squash merge. Every other divergence stays put and
 # records an inspectable state/.secondmate-update-reconcile/<id>.pending marker
 # in the supervising home until a later successful convergence clears it.
+# A caller that sets FF_REBUILT_ALLOWED=yes (bin/fm-update.sh under the opt-in
+# "rebuilt" flag of config/self-update-source) also lets a clean target follow a
+# REBUILT base, one that is not a fast-forward of its tip: ff_rebuilt_move below
+# owns that move's proof, backup branch, and reset --keep.
 # Locally leased homes start at a detached HEAD on the default branch, so their
 # fast-forward advances HEAD only and never moves the shared default branch or
 # any other worktree's checkout. A standalone remote home may instead advance
@@ -406,6 +410,95 @@ divergence_is_redundant() { # <dir> <local-commit> <target-commit>
   return "$result"
 }
 
+# Print the first commit in TARGET..LOCAL (a commit the target lacks) that has no
+# counterpart in LOCAL..TARGET, as "<short> <subject>". A counterpart is a commit
+# with the same patch id (git rev-list --cherry-pick) or, failing that, the same
+# non-empty subject, which is how a rebuilt branch carries a patch whose content
+# was reworked while it was replayed. Returns 0 with no output when every commit
+# has a counterpart, 1 after printing the first that does not, and 2 when git
+# cannot compare the two commits.
+ff_rebuilt_unmatched() { # <dir> <local-commit> <target-commit>
+  local dir=$1 local_commit=$2 target_commit=$3 unpicked subjects commit subject
+  unpicked=$(git -C "$dir" rev-list --reverse --cherry-pick --right-only \
+    "$target_commit...$local_commit" 2>/dev/null) || return 2
+  [ -n "$unpicked" ] || return 0
+  subjects=$(git -C "$dir" log --format=%s "$local_commit..$target_commit" 2>/dev/null) || return 2
+  while IFS= read -r commit; do
+    [ -n "$commit" ] || continue
+    subject=$(git -C "$dir" log -1 --format=%s "$commit" 2>/dev/null) || return 2
+    if [ -n "$subject" ] && printf '%s\n' "$subjects" | grep -Fxq -- "$subject"; then
+      continue
+    fi
+    printf '%s %s\n' "$(git -C "$dir" rev-parse --short "$commit")" "$subject"
+    return 1
+  done <<EOF
+$unpicked
+EOF
+  return 0
+}
+
+# Move a clean checkout from LOCAL to the REBUILT TARGET when every commit it
+# holds beyond the target has a counterpart there (ff_rebuilt_unmatched). The old
+# tip is first saved as branch backup/home-main-pre-<short target>; a secondmate
+# whose tip is not already in that branch saves it as
+# backup/home-<id>-pre-<short target> instead. An existing backup branch is reused
+# only when it already holds the old tip and is never moved. The move itself is
+# `git reset --keep`, so it never stashes, forces, or writes a merge commit; when
+# it fails, a backup branch this call created is removed again.
+# Returns 0 with FF_REBUILT_BACKUP set to the backup branch name, or 1 with the
+# plain refusal in FF_REBUILT_REASON.
+FF_REBUILT_ALLOWED="${FF_REBUILT_ALLOWED:-no}"
+FF_REBUILT_REASON=""
+FF_REBUILT_BACKUP=""
+ff_rebuilt_move() { # <dir> <local-commit> <target-commit> [secondmate-id]
+  local dir=$1 local_commit=$2 target_commit=$3 id=${4:-} unmatched rc short name ref created=no
+  local -a names
+  FF_REBUILT_REASON=""
+  FF_REBUILT_BACKUP=""
+  unmatched=$(ff_rebuilt_unmatched "$dir" "$local_commit" "$target_commit") && rc=0 || rc=$?
+  case "$rc" in
+    0) ;;
+    1) FF_REBUILT_REASON="home commit $unmatched is not in it by patch id or subject"; return 1 ;;
+    *) FF_REBUILT_REASON="its commits could not be compared with the rebuilt branch"; return 1 ;;
+  esac
+  short=$(git -C "$dir" rev-parse --short "$target_commit" 2>/dev/null) \
+    || { FF_REBUILT_REASON="cannot read the rebuilt commit"; return 1; }
+  names=("backup/home-main-pre-$short")
+  [ -z "$id" ] || names+=("backup/home-$id-pre-$short")
+  ref=""
+  for name in "${names[@]}"; do
+    git check-ref-format "refs/heads/$name" >/dev/null 2>&1 || continue
+    if git -C "$dir" rev-parse --verify --quiet "refs/heads/$name^{commit}" >/dev/null; then
+      if git -C "$dir" merge-base --is-ancestor "$local_commit" "refs/heads/$name" 2>/dev/null; then
+        ref="refs/heads/$name"
+        break
+      fi
+      continue
+    fi
+    # A secondmate only shares the primary's backup name when that branch already
+    # holds its tip; otherwise it gets its own name.
+    if [ -n "$id" ] && [ "$name" = "${names[0]}" ]; then
+      continue
+    fi
+    git -C "$dir" update-ref "refs/heads/$name" "$local_commit" "" >/dev/null 2>&1 \
+      || { FF_REBUILT_REASON="backup branch $name could not be created"; return 1; }
+    ref="refs/heads/$name"
+    created=yes
+    break
+  done
+  if [ -z "$ref" ]; then
+    FF_REBUILT_REASON="backup branch ${names[${#names[@]}-1]} already exists and does not hold the old tip"
+    return 1
+  fi
+  if ! git -C "$dir" reset --keep "$target_commit" >/dev/null 2>&1; then
+    [ "$created" = no ] || git -C "$dir" update-ref -d "$ref" "$local_commit" >/dev/null 2>&1 || true
+    FF_REBUILT_REASON="git reset --keep could not move the checkout"
+    return 1
+  fi
+  FF_REBUILT_BACKUP=${ref#refs/heads/}
+  return 0
+}
+
 # List this home's LIVE secondmate direct reports from state/<id>.meta records.
 # The meta file is the liveness signal; data/secondmates.md is only the fallback
 # for durable fields such as home= when an older/incomplete meta lacks them.
@@ -455,6 +548,9 @@ live_secondmate_meta_records() {
 # `reset --keep` when rebuild_commits_preserved proves every commit it holds
 # beyond the target is kept elsewhere. It reports as updated, so the usual
 # re-read nudge follows; any other divergence keeps the skip and record below.
+# With FF_REBUILT_ALLOWED=yes, a remaining divergence then tries ff_rebuilt_move,
+# which also reports as updated ("moved to rebuilt"); its refusal reason is
+# appended to the usual diverged skip line.
 FF_STATUS=""
 FF_INSTR=""
 FF_IMPORT_FROM=""
@@ -571,15 +667,33 @@ ff_target() {
       echo "$label: skipped: rebuilt $sync_ref could not be applied with reset --keep"
       return 0
     fi
+    local rebuilt_note=""
+    if [ "$FF_REBUILT_ALLOWED" = yes ]; then
+      instr=$(changed_instr "$dir" "$base")
+      before=$(git -C "$dir" rev-parse --short HEAD)
+      if ff_rebuilt_move "$dir" "$local_rev" "$base_rev" "$secondmate_id"; then
+        after=$(git -C "$dir" rev-parse --short HEAD)
+        FF_STATUS="updated"
+        FF_INSTR="$instr"
+        [ -z "$reconciliation_state" ] || secondmate_update_reconcile_clear "$reconciliation_state" "$secondmate_id" || true
+        if [ -n "$instr" ]; then
+          echo "$label: moved to rebuilt $base $before..$after (instructions changed: $instr); old tip saved as $FF_REBUILT_BACKUP"
+        else
+          echo "$label: moved to rebuilt $base $before..$after; old tip saved as $FF_REBUILT_BACKUP"
+        fi
+        return 0
+      fi
+      rebuilt_note="; not moved to the rebuilt branch: $FF_REBUILT_REASON"
+    fi
     if [ -n "$secondmate_id" ] && [ -n "$reconciliation_state" ]; then
       local marker
       if marker=$(secondmate_update_reconcile_record "$reconciliation_state" "$secondmate_id" "$local_rev" "$base_rev" "$base"); then
-        echo "$label: skipped: diverged from $base; reconciliation required (record: $marker)"
+        echo "$label: skipped: diverged from $base; reconciliation required (record: $marker)$rebuilt_note"
       else
-        echo "$label: skipped: diverged from $base; reconciliation required, but its durable record could not be written"
+        echo "$label: skipped: diverged from $base; reconciliation required, but its durable record could not be written$rebuilt_note"
       fi
     else
-      echo "$label: skipped: diverged from $base"
+      echo "$label: skipped: diverged from $base$rebuilt_note"
     fi
     return 0
   fi

@@ -29,7 +29,11 @@
 #     branch instead of origin, under the same fast-forward guards, and local
 #     secondmates (linked worktree or standalone clone) follow the primary's
 #     resulting commit; an unusable file refuses the whole update before
-#     anything moves rather than falling back to origin.
+#     anything moves rather than falling back to origin. With its "rebuilt"
+#     flag, a clean home whose commits are all in a rebuilt (force-pushed)
+#     branch by patch id or subject moves there after saving its old tip as a
+#     backup branch; a dirty home, a home-only commit, or a backup name that is
+#     already taken by another commit refuses the move.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -691,6 +695,147 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+# --- rebuilt-branch helpers ---------------------------------------------------
+
+# Put the primary (and any secondmates) on the fork's carry branch, then rebuild
+# that branch the way a fork is force-pushed after upstream moves: origin gains a
+# commit and carry is replayed on top of it, so the old carry tip is no longer an
+# ancestor. mode=patch replays the carried commit unchanged (same patch id);
+# mode=subject replays it reworked (same subject, different content). Echoes the
+# old carry commit, then the rebuilt one.
+land_then_rebuild_carry() {
+  local w=$1 mode=$2 old new
+  old=$(add_fork_carry "$w")
+  write_source "$w" "fork carry"
+  run_update "$w" >/dev/null
+  [ "$(git -C "$w/main" rev-parse HEAD)" = "$old" ] || fail "setup: the primary did not reach the carry branch"
+  bump_origin "$w" readme
+  git -C "$w/seed" checkout -q -B rebuild origin/main
+  if [ "$mode" = patch ]; then
+    git -C "$w/seed" cherry-pick "$old" >/dev/null 2>&1 || fail "setup: the carried commit did not replay"
+  else
+    printf 'carried, reworked\n' >> "$w/seed/AGENTS.md"
+    git -C "$w/seed" add -A
+    git -C "$w/seed" commit -qm carried-fix
+  fi
+  git -C "$w/seed" push -q -f "$w/fork.git" rebuild:carry
+  new=$(git -C "$w/seed" rev-parse HEAD)
+  git -C "$w/seed" checkout -q main
+  printf '%s %s\n' "$old" "$new"
+}
+
+# --- T16: a rebuilt branch carrying the home's commits by patch id moves ------
+test_rebuilt_source_moves_by_patch_id() {
+  local w out old new pair short
+  w=$(new_world t16)
+  add_sm "$w" sm1
+  pair=$(land_then_rebuild_carry "$w" patch)
+  old=${pair% *}; new=${pair#* }
+  write_source "$w" "fork carry rebuilt"
+
+  out=$(run_update "$w")
+
+  short=$(git -C "$w/main" rev-parse --short "$new")
+  assert_contains "$out" "self-update source: fork carry rebuilt" "the rebuilt flag is announced"
+  assert_contains "$out" "firstmate: moved to rebuilt refs/remotes/fork/carry" "the primary must move to the rebuilt branch"
+  assert_contains "$out" "old tip saved as backup/home-main-pre-$short" "the move names its backup branch"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$new" "the primary is not on the rebuilt branch"
+  assert_equals "$(git -C "$w/main" symbolic-ref --short HEAD 2>/dev/null)" "main" "the primary left its default branch"
+  assert_equals "$(git -C "$w/main" rev-parse "backup/home-main-pre-$short")" "$old" "the backup branch does not hold the old tip"
+  [ "$(git -C "$w/main" rev-list --min-parents=2 --count "$old..HEAD")" = 0 ] || fail "the move created a merge commit"
+  assert_equals "$(git -C "$w/sm1" rev-parse HEAD)" "$new" "a secondmate on the old tip did not follow the rebuilt branch"
+  assert_contains "$out" "reread-firstmate: no" "an unchanged instruction surface asks for no re-read"
+  assert_contains "$out" "fm-sm1" "the moved secondmate is routed for restart"
+
+  # A second run is a no-op: the target is now the primary's own commit.
+  out=$(run_update "$w")
+  assert_contains "$out" "firstmate: already current" "a second run must not move again"
+  pass "T16 a rebuilt branch holding the home's commits by patch id moves the home and saves the old tip"
+}
+
+# --- T17: a reworked commit is matched by subject; a URL source works --------
+test_rebuilt_source_moves_by_subject() {
+  local w out old new pair short
+  w=$(new_world t17)
+  pair=$(land_then_rebuild_carry "$w" subject)
+  old=${pair% *}; new=${pair#* }
+  [ -z "$(git -C "$w/seed" rev-list --cherry-pick --right-only "$new...$old")" ] \
+    && fail "setup: the reworked commit unexpectedly shares a patch id"
+  write_source "$w" "$w/fork.git carry rebuilt"
+
+  out=$(run_update "$w")
+
+  short=$(git -C "$w/main" rev-parse --short "$new")
+  assert_contains "$out" "firstmate: moved to rebuilt refs/fm-self-update/carry" "a subject match must move the primary from a URL source"
+  assert_contains "$out" "(instructions changed: AGENTS.md" "the reworked AGENTS.md is reported"
+  assert_contains "$out" "reread-firstmate: yes" "a changed AGENTS.md asks for a re-read"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$new" "the primary is not on the rebuilt branch"
+  assert_equals "$(git -C "$w/main" rev-parse "backup/home-main-pre-$short")" "$old" "the backup branch does not hold the old tip"
+  pass "T17 a rebuilt branch holding a reworked home commit by subject moves the home, from a URL source too"
+}
+
+# --- T18: a dirty home is refused and left exactly as it was -----------------
+test_rebuilt_source_refuses_dirty_tree() {
+  local w out old pair
+  w=$(new_world t18)
+  pair=$(land_then_rebuild_carry "$w" patch)
+  old=${pair% *}
+  write_source "$w" "fork carry rebuilt"
+  printf 'local edit\n' >> "$w/main/README.md"
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "firstmate: skipped:" "a dirty home must be refused"
+  assert_not_contains "$out" "moved to rebuilt" "a dirty home must not move"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$old" "a dirty home was moved"
+  assert_contains "$(git -C "$w/main" diff)" "local edit" "the uncommitted edit was lost"
+  [ -z "$(git -C "$w/main" for-each-ref 'refs/heads/backup/*')" ] || fail "a refused move left a backup branch"
+  [ -z "$(git -C "$w/main" stash list)" ] || fail "a refused move stashed"
+  pass "T18 a dirty home is refused and keeps its edits"
+}
+
+# --- T19: a home-only commit is refused with its name --------------------------
+test_rebuilt_source_refuses_home_only_commit() {
+  local w out pair local_tip short
+  w=$(new_world t19)
+  pair=$(land_then_rebuild_carry "$w" patch)
+  write_source "$w" "fork carry rebuilt"
+  printf 'home only\n' > "$w/main/home-only.txt"
+  git -C "$w/main" add home-only.txt
+  git -C "$w/main" commit -qm home-only-fix
+  local_tip=$(git -C "$w/main" rev-parse HEAD)
+  short=$(git -C "$w/main" rev-parse --short HEAD)
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "firstmate: skipped: diverged from refs/remotes/fork/carry; not moved to the rebuilt branch: home commit $short home-only-fix is not in it by patch id or subject" \
+    "a home-only commit must be refused by name"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$local_tip" "a home with its own commit was moved"
+  [ -z "$(git -C "$w/main" for-each-ref 'refs/heads/backup/*')" ] || fail "a refused move left a backup branch"
+  assert_contains "$out" "reread-firstmate: no" "a refused move asks for no re-read"
+  pass "T19 a home commit missing from the rebuilt branch is refused and named"
+}
+
+# --- T20: an existing backup branch is never overwritten -----------------------
+test_rebuilt_source_keeps_foreign_backup() {
+  local w out old new pair short
+  w=$(new_world t20)
+  pair=$(land_then_rebuild_carry "$w" patch)
+  old=${pair% *}; new=${pair#* }
+  write_source "$w" "fork carry rebuilt"
+  short=$(git -C "$w/main" rev-parse --short "$new")
+  git -C "$w/main" branch "backup/home-main-pre-$short" "$old~1"
+
+  out=$(run_update "$w")
+
+  assert_contains "$out" "backup branch backup/home-main-pre-$short already exists and does not hold the old tip" \
+    "a foreign backup branch must refuse the move"
+  assert_equals "$(git -C "$w/main" rev-parse HEAD)" "$old" "the primary moved without a backup"
+  assert_equals "$(git -C "$w/main" rev-parse "backup/home-main-pre-$short")" "$(git -C "$w/main" rev-parse "$old~1")" \
+    "the existing backup branch was overwritten"
+  pass "T20 an existing backup branch that does not hold the old tip is kept and the move refused"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -710,5 +855,10 @@ test_primary_update_rebinds_local_watch
 test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
+test_rebuilt_source_moves_by_patch_id
+test_rebuilt_source_moves_by_subject
+test_rebuilt_source_refuses_dirty_tree
+test_rebuilt_source_refuses_home_only_commit
+test_rebuilt_source_keeps_foreign_backup
 
 echo "# all fm-update tests passed"
