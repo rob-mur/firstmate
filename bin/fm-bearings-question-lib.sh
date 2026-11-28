@@ -64,7 +64,10 @@
 # option_parse: a reason that lists its own options, split into {lead, options,
 # tail} - lead is the text before the first option, tail the text after the
 # last, and each option is {value, label}. The forms, tried in order, are
-# numbered "(1) ... (2) ..." and "1) ... 2) ...", lettered "(a) ... (b) ..." and
+# lettered, numbered, then a slash list, so a reason that numbers its problems
+# "(1) ... (2) ..." before lettered choices "(a) ... (b) ..." offers the
+# lettered choices. The numbered forms are "(1) ... (2) ..." and "1) ... 2)
+# ...", the lettered "(a) ... (b) ..." and
 # "A) ... B) ..." (either case) and "A = ...; B = ..." (capitals only), and a
 # slash list after "Options:", "Choices:" or "Decision:" ("Options: x / y /
 # z."). A parenthesised mark may carry its own recommendation ("(a,
@@ -291,7 +294,7 @@ FM_BEARINGS_QUESTION_JQ_DEFS='
       elif $kind == "inline-letter" then
         from_marks(marks("(?<![^[:space:]:;,])(?<k>[a-z])\\)(?=[[:space:]])"; "letter"))
       else from_list end;
-  def option_parse: option_parse_by("number") // option_parse_by("letter") // option_parse_by("list");
+  def option_parse: option_parse_by("letter") // option_parse_by("number") // option_parse_by("list");
   def inline_letter_options:
     option_parse_by("inline-letter") as $p
     | if $p == null then null
