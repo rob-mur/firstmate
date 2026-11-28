@@ -1077,6 +1077,95 @@ test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once() 
   pass "a broken card another home holds reaches cards to fix with its reason and home, and that home hears once per version"
 }
 
+# A stand-in for the bearings board's run: with --verdicts it only publishes
+# the Broken verdicts to $FM_STATE/board-broken.json with a fresh as_of; any
+# other mode stands for the full run that records the captain's saved answers
+# and signals firstmate, so it leaves a trace in full-runs.
+verdicts_home() {  # <name> <command line, or empty for no config>
+  local home
+  home=$(make_notify_home "$1" 0)
+  cat > "$home/bearings-run" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$home/verdicts-calls"
+if [ "\${1-}" != --verdicts ]; then printf 'full run\\n' >> "$home/full-runs"; exit 0; fi
+[ ! -e "$home/verdicts-fail" ] || { echo "lint crashed" >&2; exit 3; }
+jq -n --arg at "\$(date -u +%FT%TZ)" --arg k "$BROKEN_KEY" '{as_of: \$at, cards: [
+    {key: \$k, reason: "no link for PR 91", owner_home_id: "runner-image", version: "v1"}]}' \\
+  > "\$FM_STATE/board-broken.json.tmp" && mv "\$FM_STATE/board-broken.json.tmp" "\$FM_STATE/board-broken.json"
+SH
+  chmod +x "$home/bearings-run"
+  if [ -n "$2" ]; then
+    mkdir -p "$home/config"
+    printf '# The bearings Broken verdicts.\n\n%s\n' "$2" > "$home/config/board-verdicts-command"
+  fi
+  printf '%s\n' "$home"
+}
+
+verdicts_calls() {  # <home>
+  if [ -f "$1/verdicts-calls" ]; then grep -c '' "$1/verdicts-calls"; else echo 0; fi
+}
+
+test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor() {
+  local home data as_of age
+  home=$(verdicts_home verdicts-publish "$TMP_ROOT/verdicts-publish/bearings-run --verdicts")
+  [ ! -e "$home/state/board-broken.json" ] || fail "the home started with a verdicts file"
+  notify_refresh "$home" || fail "the refresh failed: $(tail -3 "$home/state/.board-refresh.log")"
+  assert_equals "--verdicts" "$(cat "$home/verdicts-calls" 2>/dev/null)" "the refresh did not run the verdicts command once in verdicts mode"
+  [ ! -e "$home/full-runs" ] || fail "the refresh ran the full bearings run, which records answers and signals firstmate"
+  as_of=$(jq -r '.as_of' "$home/state/board-broken.json" 2>/dev/null) || fail "the refresh wrote no verdicts file"
+  age=$(( $(date -u +%s) - $(date -u -d "$as_of" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$as_of" +%s) ))
+  [ "$age" -lt 120 ] || fail "the verdicts file is not current: as_of $as_of"
+  data=$(extract_board_data "$home")
+  jq -e --arg k "$BROKEN_KEY" '[.cards_to_fix[]? | select(.key == $k) | .problem] == ["no link for PR 91"]' \
+    <<<"$data" >/dev/null || fail "the published verdict did not reach the board's cards to fix: $(jq -c '{cards_to_fix, cards_to_fix_note}' <<<"$data")"
+  [ ! -e "$home/state/.wake-queue" ] || fail "the refresh queued a firstmate wake: $(cat "$home/state/.wake-queue")"
+  if compgen -G "$home/state/*.status" >/dev/null; then fail "the refresh appended a status: $(ls "$home/state"/*.status)"; fi
+  FM_BOARD_REFRESH_PAYLOAD="$home/flaky-payload" FM_BOARD_REFRESH_SEND="$home/send-stub" \
+    in_home "$home" "$REFRESH" || fail "the second refresh failed"
+  assert_equals "2" "$(verdicts_calls "$home")" "the second refresh did not run the verdicts command again"
+  assert_equals "1" "$(rebuilt_count "$home")" "republishing the same verdicts with a fresh as_of rebuilt the board"
+  grep -q 'skipped: no input changed since the last pass' "$home/state/.board-refresh.log" \
+    || fail "republishing the same verdicts did not take the unchanged-input skip: $(tail -3 "$home/state/.board-refresh.log")"
+  [ ! -e "$home/full-runs" ] || fail "a later refresh ran the full bearings run"
+  pass "a configured verdicts command publishes current Broken verdicts with no editor, records no answers and signals nothing"
+}
+
+test_no_verdicts_command_runs_without_its_config() {
+  local home
+  home=$(verdicts_home verdicts-unset "")
+  notify_refresh "$home" || fail "the refresh failed"
+  mkdir -p "$home/config"
+  printf '# off for now\n\n' > "$home/config/board-verdicts-command"
+  notify_refresh "$home" || fail "the refresh with a comment-only config failed"
+  assert_equals "0" "$(verdicts_calls "$home")" "a verdicts command ran with no command configured"
+  [ ! -e "$home/state/board-broken.json" ] || fail "a verdicts file appeared with no command configured"
+  pass "no verdicts command runs without a configured command line"
+}
+
+test_a_failing_verdicts_command_never_fails_the_refresh_and_logs_once() {
+  local home rc
+  home=$(verdicts_home verdicts-fail "$TMP_ROOT/verdicts-fail/bearings-run --verdicts")
+  : > "$home/verdicts-fail"
+  rc=0; notify_refresh "$home" || rc=$?
+  assert_equals "0" "$rc" "a failing verdicts command failed the refresh"
+  assert_equals "1" "$(rebuilt_count "$home")" "a failing verdicts command stopped the rebuild"
+  notify_refresh "$home" || fail "the second refresh with a failing command failed"
+  assert_equals "1" "$(grep -c 'board verdicts command failed (status 3): lint crashed' "$home/state/.board-refresh.log")" \
+    "the same failure was not logged exactly once: $(cat "$home/state/.board-refresh.log")"
+  rm -f "$home/verdicts-fail"
+  notify_refresh "$home" || fail "the refresh after the command recovered failed"
+  : > "$home/verdicts-fail"
+  notify_refresh "$home" || fail "the refresh with a new failure failed"
+  assert_equals "2" "$(grep -c 'board verdicts command failed' "$home/state/.board-refresh.log")" \
+    "a failure after a success was not logged as a new episode: $(cat "$home/state/.board-refresh.log")"
+  printf 'sleep 30\n' > "$home/config/board-verdicts-command"
+  rc=0; FM_BOARD_REFRESH_VERDICTS_TIMEOUT=1 notify_refresh "$home" || rc=$?
+  assert_equals "0" "$rc" "a verdicts command that timed out failed the refresh"
+  grep -q 'board verdicts command timed out after 1s' "$home/state/.board-refresh.log" \
+    || fail "a timed-out verdicts command was not logged: $(tail -3 "$home/state/.board-refresh.log")"
+  pass "a failing or timed-out verdicts command never fails the refresh and logs each episode once"
+}
+
 test_no_call_change_message_without_a_board_keeper_route() {
   local home
   home=$(make_notify_home calls-none 0)
@@ -1239,6 +1328,9 @@ fm_test_run \
   test_a_captain_call_change_tells_board_keeper_once \
   test_a_card_held_back_into_cards_to_fix_never_joins \
   test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once \
+  test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor \
+  test_no_verdicts_command_runs_without_its_config \
+  test_a_failing_verdicts_command_never_fails_the_refresh_and_logs_once \
   test_no_call_change_message_without_a_board_keeper_route \
   test_a_failing_call_change_send_never_fails_the_rebuild \
   test_every_skipped_pass_is_logged_and_repeats_collapse \
