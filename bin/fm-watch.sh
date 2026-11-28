@@ -483,6 +483,7 @@ STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 RESUME_REBASE_SECS=${FM_RESUME_REBASE_SECS:-1800}
 RESUME_MIN_SUSPEND_SECS=${FM_RESUME_MIN_SUSPEND_SECS:-120}
 RESUME_GAP_SECS=${FM_RESUME_GAP_SECS:-60}
+SUSPEND_LEDGER_MAX=64  # recorded suspends kept for the awake-time ages (suspend_ledger_append)
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -1754,7 +1755,7 @@ resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min
   if [ -z "$scope" ] || [ ! -e "$throttle" ] \
     || [ "$(cat "$throttle" 2>/dev/null || true)" = "$scope" ]; then
     [ "$age" -ge "$min_age" ] || return 0
-    [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
+    [ "$(awake_age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
   fi
   if [ -n "$blocked_line" ]; then
     task=${overdue_marker##*/}; task=${task#.paused-overdue-}
@@ -1791,7 +1792,7 @@ wedge_defer_writing() {  # <window> <since-file> <triage-label> <idle-age>
   [ -e "$wsf" ] || date +%s > "$wsf"
   wage=$(age_of "$wsf")
   date +%s > "$since_file"
-  resurface_absorbed "$win" "$STATE/.writing-resurfaced-$key" "$wage" \
+  resurface_absorbed "$win" "$STATE/.writing-resurfaced-$key" "$(awake_age_of "$wsf")" \
     "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress)"
   triage_log "absorbed $label (worktree written since the idle window opened, idle ${age}s): $win"
 }
@@ -2010,7 +2011,7 @@ wedge_wait_evidence() {  # <task> -> one wait_record on stdout
 # demand-inspection history it had already earned.
 wedge_defer_wait() {  # <window> <since-file> <triage-label> <idle-age> <wait-record>
   local win=$1 since_file=$2 label=$3 age=$4 record=$5
-  local kind subject whom action anchor key mtime wage min_age waited us ok
+  local kind subject whom action anchor key mtime wage gate_age min_age waited us ok now
   us=$(printf '\037')
   IFS=$us read -r kind subject whom action anchor <<EOF
 $record
@@ -2055,17 +2056,19 @@ EOF
       # recompute the wait age as 0 at every threshold, and the bounded
       # re-surface could then never fire at all - the one outcome this deferral
       # must not produce.
-      wage=$age; min_age=0; waited=''
+      wage=$age; gate_age=$age; min_age=0; waited=''
       ;;
     *)
-      wage=$(( $(date +%s) - mtime ))
+      now=$(date +%s)
+      wage=$(( now - mtime ))
       [ "$wage" -ge 0 ] || wage=0
+      gate_age=$(awake_age_since "$mtime" "$now")
       min_age=$PAUSE_RESURFACE_SECS; waited=", waiting ${wage}s"
       ;;
   esac
   clear_write_tracking "$key"
   date +%s > "$since_file"
-  resurface_absorbed "$win" "$STATE/.waiting-resurfaced-$key" "$wage" \
+  resurface_absorbed "$win" "$STATE/.waiting-resurfaced-$key" "$gate_age" \
     "stale: $win (idle ${age}s${waited} - $kind, $subject, rechecked on a long cadence not a wedge; $action)" \
     '' "$min_age"
   triage_log "absorbed $label ($kind explains the quiet, idle ${age}s): $win"
@@ -2107,7 +2110,7 @@ wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <t
   [ "$(cat "$vsf" 2>/dev/null || true)" = "$run" ] || printf '%s' "$run" > "$vsf"
   vage=$(age_of "$vsf")
   date +%s > "$since_file"
-  resurface_absorbed "$win" "$STATE/.validating-resurfaced-$key" "$vage" \
+  resurface_absorbed "$win" "$STATE/.validating-resurfaced-$key" "$(awake_age_of "$vsf")" \
     "stale: $win (idle ${age}s, no-mistakes run $run validating ($step) for ${vage}s, rechecked on a long cadence not a wedge; confirm the run is still progressing)"
   triage_log "absorbed $label (no-mistakes run $run validating ($step), idle ${age}s): $win"
 }
@@ -2364,7 +2367,7 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
   local win=$1 since_file=$2 label=$3 escalation_file=$4 task=$5 hash=$6 dialog=${7-} since age n prev reason evidence guard guard_note
   local stream_snapshot=${8:-} stream_ts stream_detail='' append_status
   local _wkey _wrollback_sentinel _wrb_ts _wrb_cap_reason _wrb_cap_status _wrb_rm_status
-  local _wrb_since _wrb_now _wrb_age _wrb_cap_ts _wrb_gate
+  local _wrb_since _wrb_now _wrb_age _wrb_cap_ts _wrb_gate awake
   _wkey=$(window_key "$win")
   # Cap-fire short-circuit: a previous poll wrote a rollback-failure sentinel,
   # from any of the routes that have to defend cap state this state dir would not
@@ -2408,7 +2411,7 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           ;;
         *)
           _wrb_age=$(( _wrb_now - _wrb_since ))
-          [ "$_wrb_age" -ge "$STALE_ESCALATE_SECS" ] || _wrb_gate=0
+          [ "$(awake_age_since "$_wrb_since" "$_wrb_now")" -ge "$STALE_ESCALATE_SECS" ] || _wrb_gate=0
           ;;
       esac
       if [ "$_wrb_gate" -eq 1 ]; then
@@ -2431,8 +2434,9 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
       ;;
     *)
       fm_epoch_seconds_to age
+      awake=$(awake_age_since "$since" "$age")
       age=$(( age - since ))
-      if [ "$age" -ge "$STALE_ESCALATE_SECS" ]; then
+      if [ "$awake" -ge "$STALE_ESCALATE_SECS" ]; then
         # The cap marker a fired cap wrote for this WINDOW silences further
         # wedge escalations within FM_CAP_HORIZON_SECS, so a hash-churning busy
         # pane cannot rebuild the escalation counter on a fresh hash and re-fire
@@ -2729,13 +2733,13 @@ paused_wait_superseded() {  # <window> <task>
 # agent is confirmed alive and no decision is open. Advances the throttle marker.
 # The cheap age and marker reads run first, so the backend probe and the status
 # fold happen only when silence would replace a wake.
-paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
+paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <awake-status-age>
   local win=$1 statusf=$2 key=$3 declaration=$4 age=$5 marker
   marker="$STATE/.paused-resurfaced-$key"
   [ -e "$CONFIG/paused-recheck-silent" ] \
     && [ "$age" -ge "$PAUSE_RESURFACE_SECS" ] \
     && [ "$(cat "$marker" 2>/dev/null || true)" = "$declaration" ] \
-    && [ "$(age_of "$marker")" -ge "$PAUSE_RESURFACE_SECS" ] \
+    && [ "$(awake_age_of "$marker")" -ge "$PAUSE_RESURFACE_SECS" ] \
     && { [ "$(window_kind "$win")" = secondmate ] || [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = alive ]; } \
     && [ -z "$(status_own_open_decisions "$statusf")" ] \
     || return 1
@@ -2761,7 +2765,7 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # wording; a caller that reached the bounded cadence off pause tracking alone, with
 # no declaring verb left on the log, keeps the external-wait wording it always had.
 handle_paused_stale() {  # <window> <task> <hash>
-  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age rc snapshot pause_age silent=0
+  local win=$1 task=$2 h=$3 key statusf mtime age awake detail reason declaration last until now min_age rc snapshot pause_age silent=0
   if paused_wait_superseded "$win" "$task"; then return 0; fi
   key=$(window_key "$win")
   pause_overdue_reconcile "$task" "$STATE/$task.status"; rc=$?
@@ -2779,6 +2783,7 @@ handle_paused_stale() {  # <window> <task> <hash>
   case "$mtime" in ''|*[!0-9]*) mtime=$(date +%s) ;; esac
   now=$(date +%s)
   age=$(( now - mtime ))
+  awake=$(awake_age_since "$mtime" "$now")
   last=$(status_declared_wait_line "$statusf")
   min_age=$PAUSE_RESURFACE_SECS
   declaration="declared:$(fm_wake_signal_sig "$statusf" || true)"
@@ -2802,7 +2807,7 @@ handle_paused_stale() {  # <window> <task> <hash>
     detail="captain-held, awaiting the captain"
     reason="captain-held ${age}s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold"
   elif until=$(status_paused_until "$last"); then
-    if [ "$now" -lt "$until" ] && [ "$age" -lt "$PAUSE_RESURFACE_SECS" ]; then
+    if [ "$now" -lt "$until" ] && [ "$awake" -lt "$PAUSE_RESURFACE_SECS" ]; then
       triage_log "absorbed stale (paused until $(( until - now ))s from now, declared time not reached): $win"
       return 0
     elif [ "$now" -lt "$until" ]; then
@@ -2822,14 +2827,14 @@ handle_paused_stale() {  # <window> <task> <hash>
     silent=1
     reason="paused ${age}s, awaiting external - declared pause, rechecked on a long cadence not a wedge; confirm the wait still holds"
   fi
-  if [ "$silent" = 1 ] && paused_recheck_silent "$win" "$statusf" "$key" "$declaration" "$age"; then
+  if [ "$silent" = 1 ] && paused_recheck_silent "$win" "$statusf" "$key" "$declaration" "$awake"; then
     triage_log "absorbed stale (${detail}, unchanged declaration rechecked without a wake, age ${age}s): $win"
     return 0
   fi
   if [ "$detail" = "paused, wait overdue" ]; then
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$awake" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
   else
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$awake" "stale: $win ($reason)" "$declaration" "$min_age"
   fi
   triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
@@ -3141,7 +3146,7 @@ pause_state_class() {  # <window> <task>
   # so a mate's stale poll costs one metadata scan rather than one per gate, and the
   # far more common no-declaration path above still costs none.
   kind=$(window_kind "$win")
-  if [ -e "$STATE/.paused-$key" ] && [ "$(age_of "$recheck_file")" -lt "$STALE_ESCALATE_SECS" ]; then
+  if [ -e "$STATE/.paused-$key" ] && [ "$(awake_age_of "$recheck_file")" -lt "$STALE_ESCALATE_SECS" ]; then
     if [ "$kind" != secondmate ]; then
       agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
       if [ "$agent_alive" != dead ]; then
@@ -3360,7 +3365,7 @@ captain_call_declaration() {  # <task> <call-identity>
 stale_wait_throttled() {  # <window-key> <declaration>
   local throttle="$STATE/.paused-resurfaced-$1"
   [ "$(cat "$throttle" 2>/dev/null || true)" = "$2" ] \
-    && [ "$(age_of "$throttle")" -lt "$PAUSE_RESURFACE_SECS" ]
+    && [ "$(awake_age_of "$throttle")" -lt "$PAUSE_RESURFACE_SECS" ]
 }
 
 # The same bound, for a stale window whose last line IS captain-relevant. That
@@ -3493,8 +3498,9 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
 # the suspend shows a NEW hash with nothing new in it - and the backbone used to
 # treat each one as a fresh stale pane and wake. resume_check reads the host's
 # suspended-time total (boot clock minus awake clock); growth past
-# RESUME_MIN_SUSPEND_SECS since the last recorded reading opens a re-baseline
-# window of RESUME_REBASE_SECS awake seconds. resume_rebase_mark snapshots, once
+# RESUME_MIN_SUSPEND_SECS since the last recorded reading is recorded in the
+# suspend ledger (suspend_ledger_append) and opens a re-baseline window of
+# RESUME_REBASE_SECS awake seconds. resume_rebase_mark snapshots, once
 # per window per endpoint, whether the pane was idle and classified at its last
 # pre-suspend hash, plus its status-log signature. resume_rebase_applies then lets
 # that endpoint's next hash change carry the old classification over silently.
@@ -3536,8 +3542,7 @@ resume_frozen() {  # <wall-now>
 
 resume_check() {
   local prev grew
-  resume_numeric "$RESUME_REBASE_SECS" && resume_numeric "$RESUME_MIN_SUSPEND_SECS" || return 0
-  [ "$((10#$RESUME_REBASE_SECS))" -gt 0 ] || return 0
+  resume_numeric "$RESUME_MIN_SUSPEND_SECS" || return 0
   resume_clock_read || return 0
   prev=$(cat "$STATE/.resume-clock" 2>/dev/null) || prev=
   printf '%s\n' "$RESUME_SUSPENDED" > "$STATE/.resume-clock" 2>/dev/null || return 0
@@ -3545,9 +3550,59 @@ resume_check() {
   # A smaller total is a reboot: the new reading is recorded and nothing opens.
   grew=$((RESUME_SUSPENDED - prev))
   [ "$grew" -ge "$((10#$RESUME_MIN_SUSPEND_SECS))" ] || return 0
+  suspend_ledger_append "$grew"
+  resume_numeric "$RESUME_REBASE_SECS" && [ "$((10#$RESUME_REBASE_SECS))" -gt 0 ] || return 0
   printf '%s %s\n' "$RESUME_AWAKE" "$((RESUME_AWAKE + 10#$RESUME_REBASE_SECS))" \
     > "$STATE/.resume-rebase-pending" 2>/dev/null || return 0
   triage_log "host resume detected (suspended ${grew}s): panes classified before the suspend keep that classification through a redraw for ${RESUME_REBASE_SECS}s awake"
+}
+
+# Host suspend ledger behind the awake-time ages: one "<detected-wall-epoch>
+# <suspended-secs>" line per resume resume_check detects, newest last, holding
+# the last SUSPEND_LEDGER_MAX. Each suspend is placed to end at its detection,
+# which a live watcher makes within one poll plus RESUME_GAP_SECS of the resume.
+# awake_age_of and awake_age_since subtract every recorded suspend that overlaps
+# the measured stretch, so the declared-wait and deferral rechecks (once per
+# PAUSE_RESURFACE_SECS) and the wedge idle timer (STALE_ESCALATE_SECS) count
+# only time the host was awake: a suspend neither fires a recheck at resume nor
+# escalates an idle pane that was idle only while the host slept. Declared
+# `until` times and the overdue bound stay wall-clock, because external waits
+# clear in wall time. With no ledger (no suspend seen, or no readable clock)
+# both helpers return the wall age.
+suspend_ledger_append() {  # <suspended-secs>
+  local ledger="$STATE/.resume-suspends" now
+  fm_epoch_seconds_to now
+  if ! { tail -n "$((SUSPEND_LEDGER_MAX - 1))" "$ledger" 2>/dev/null || true
+    printf '%s %s\n' "$now" "$1"; } > "$ledger.tmp" 2>/dev/null \
+    || ! mv -f "$ledger.tmp" "$ledger" 2>/dev/null; then
+    rm -f "$ledger.tmp"
+  fi
+}
+
+suspended_between() {  # <since-epoch> <now-epoch>; sets SUSPENDED_BETWEEN
+  local since=$1 now=$2 at secs extra lo hi total=0
+  if [ -s "$STATE/.resume-suspends" ]; then
+    while read -r at secs extra; do
+      if ! resume_numeric "$at" || ! resume_numeric "$secs"; then continue; fi
+      lo=$((10#$at - 10#$secs)); [ "$lo" -ge "$since" ] || lo=$since
+      hi=$((10#$at)); [ "$hi" -le "$now" ] || hi=$now
+      [ "$hi" -le "$lo" ] || total=$((total + hi - lo))
+    done < "$STATE/.resume-suspends"
+  fi
+  SUSPENDED_BETWEEN=$total
+}
+
+awake_age_since() {  # <since-epoch> <now-epoch>; wall age less recorded suspends
+  suspended_between "$1" "$2"
+  echo $(( $2 - $1 - SUSPENDED_BETWEEN ))
+}
+
+awake_age_of() {  # <file>; age_of less recorded suspends, 999999 when missing
+  local m now
+  m=$(stat_mtime "$1") || { echo 999999; return; }
+  fm_epoch_seconds_to now
+  [ "$m" -le "$now" ] || { echo 999999; return; }
+  awake_age_since "$m" "$now"
 }
 
 resume_status_sig() {  # <task>

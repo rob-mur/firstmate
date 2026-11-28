@@ -2460,6 +2460,24 @@ test_resume_window_expires_in_awake_time() {
   pass "a redraw once the re-baseline window has run out of awake time surfaces as before"
 }
 
+# The wedge idle timer counts awake time too: a pane whose timer started 500s
+# ago across a 400s suspend has been idle 100s of awake time, under the 240s
+# escalation age, so it is not a possible wedge; with no suspend it is.
+test_wedge_idle_timer_skips_suspended_time() {
+  local dir key
+  dir=$(resume_fixture wedge-awake-suspended 'rendered before the suspend' '' 400)
+  key=$(watch_window_key "test:fm-resume")
+  printf '%s\n' "$(( $(date +%s) - 500 ))" > "$dir/state/.stale-since-$key"
+  resume_round "$dir" absorb \
+    || fail "an idle timer awake only 100s of its 500s escalated a wedge: $(cat "$dir/watch.out")"
+  [ "$(resume_stale_wakes "$dir")" -eq 0 ] || fail "an idle timer mostly spent suspended queued a wedge wake"
+  dir=$(resume_fixture wedge-awake-control 'rendered before the suspend' '' 0)
+  printf '%s\n' "$(( $(date +%s) - 500 ))" > "$dir/state/.stale-since-$key"
+  resume_round "$dir" exit || fail "an idle timer awake its whole 500s did not escalate a wedge"
+  grep -F 'possible wedge' "$dir/watch.out" >/dev/null || fail "the control escalation did not flag a possible wedge"
+  pass "the wedge idle timer counts awake time: a suspend inside the idle window does not escalate it"
+}
+
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
 # Regression for the 2026-07 herdr false-surface incidents: a crew's own status
 # log gets no new entry once firstmate hands it to a no-mistakes validation
@@ -3780,6 +3798,7 @@ fm_test_run \
   test_resume_pane_not_classified_before_the_suspend_still_surfaces \
   test_resume_status_append_still_surfaces \
   test_resume_window_expires_in_awake_time \
+  test_wedge_idle_timer_skips_suspended_time \
   test_stale_terminal_status_overridden_by_active_run \
   test_nonterminal_stale_provably_working_absorbed_then_escalated \
   test_wedge_escalation_marks_demand_deep_inspection_after_threshold \
