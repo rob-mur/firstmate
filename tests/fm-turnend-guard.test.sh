@@ -2407,6 +2407,136 @@ test_hook_claude_mode_waits_for_late_claim() {
   pass "fm-turnend-guard --claude: bounded claim wait avoids a token-consuming forced continuation"
 }
 
+# The 2026-11-28 lapse: a watcher cycle ended during a long turn, so at Stop no
+# watcher was live and the previous rewake outcome was past its freshness
+# window. The guard and the async auto-arm fire together, and on a loaded host
+# the auto-arm's generation claim landed after the guard's short claim wait, so
+# the guard blocked a stop whose recovery was already starting. The auto-arm now
+# publishes a pending record for its firing; the guard keeps waiting while that
+# record names a live, identity-matched firing of this session, and still allows
+# only on a real claim.
+record_autoarm_pending() {
+  local dir=$1 pid=$2 session=${3:-sess-claude-mode}
+  printf 'pid=%s session=%s\n%s\n' "$pid" "$session" "$(watcher_identity "$dir" "$pid")" > "$dir/state/.claude-autoarm-pending"
+}
+
+test_hook_claude_mode_waits_for_pending_autoarm_claim() {
+  local dir helper out status holder pending
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-pending-late")
+  : > "$dir/state/task1.meta"
+  sleep 60 &
+  pending=$!
+  record_autoarm_pending "$dir" "$pending"
+  (
+    sleep 1
+    sleep 60 &
+    record_autoarm_owner "$dir" $!
+    printf '%s\n' $! > "$dir/holder.pid"
+    wait
+  ) &
+  helper=$!
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
+  holder=$(cat "$dir/holder.pid" 2>/dev/null || true)
+  kill "$holder" "$pending" 2>/dev/null || true
+  kill "$helper" 2>/dev/null || true
+  wait "$helper" "$pending" 2>/dev/null || true
+  expect_code 0 "$status" "--claude must keep waiting while this session's auto-arm firing is still pending"
+  [ -z "$out" ] || fail "--claude pending-claim wait produced output: $out"
+  pass "fm-turnend-guard --claude: a pending same-session auto-arm that claims late allows the stop"
+}
+
+test_hook_claude_mode_dead_pending_autoarm_blocks() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-pending-dead")
+  : > "$dir/state/task1.meta"
+  printf 'pid=%s session=sess-claude-mode\nstale-identity\n' "$(nonexistent_pid)" > "$dir/state/.claude-autoarm-pending"
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
+  expect_code 2 "$status" "--claude must block when the pending auto-arm firing is dead"
+  assert_contains "$out" "TURN WOULD END BLIND" "a dead pending firing must keep the blind-turn banner"
+  pass "fm-turnend-guard --claude: a pending record whose firing died does not hold the stop open"
+}
+
+test_hook_claude_mode_foreign_session_pending_blocks() {
+  local dir out status pending start elapsed
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-pending-foreign")
+  : > "$dir/state/task1.meta"
+  sleep 60 &
+  pending=$!
+  record_autoarm_pending "$dir" "$pending" sess-other
+  start=$(date +%s)
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 run_hook_claude "$dir" false); status=$?
+  elapsed=$(( $(date +%s) - start ))
+  kill "$pending" 2>/dev/null || true
+  wait "$pending" 2>/dev/null || true
+  expect_code 2 "$status" "--claude must not wait on another session's pending auto-arm"
+  assert_contains "$out" "TURN WOULD END BLIND" "a foreign pending firing must keep the blind-turn banner"
+  [ "$elapsed" -lt 10 ] || fail "--claude waited ${elapsed}s on another session's pending auto-arm"
+  pass "fm-turnend-guard --claude: another session's pending auto-arm does not extend the wait"
+}
+
+test_hook_claude_mode_pending_autoarm_wait_is_bounded() {
+  local dir out status pending
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-pending-bounded")
+  : > "$dir/state/task1.meta"
+  sleep 60 &
+  pending=$!
+  record_autoarm_pending "$dir" "$pending"
+  out=$(FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=200 FM_CLAUDE_AUTOARM_PENDING_WAIT_MS=600 run_hook_claude "$dir" false); status=$?
+  kill "$pending" 2>/dev/null || true
+  wait "$pending" 2>/dev/null || true
+  expect_code 2 "$status" "--claude must block once a pending auto-arm that never claims runs out its bound"
+  assert_contains "$out" "TURN WOULD END BLIND" "an unclaimed pending firing must end in the blind-turn banner"
+  [ -e "$dir/state/.claude-autoarm-pending" ] || fail "the guard must leave the auto-arm's pending record to its owner"
+  pass "fm-turnend-guard --claude: a pending record alone never allows the stop"
+}
+
+# The real auto-arm, slowed right after it publishes its pending record, against
+# the real guard with no claim wait of its own, both fired from one harness
+# process that owns the session lock: the pending record carries the guard
+# until the claim lands, and the auto-arm removes the record after.
+test_hook_claude_mode_integrated_pending_autoarm_carries_guard() {
+  local dir home fakebin real_mv status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-pending-integrated")
+  : > "$dir/state/task1.meta"
+  install_integrated_autoarm "$dir"
+  write_integrated_failed_arm "$dir"
+  home=$(cd "$dir" && pwd)
+  fakebin="$dir/fakebin"
+  mkdir -p "$fakebin"
+  real_mv=$(command -v mv)
+  cat > "$fakebin/mv" <<SH
+#!/usr/bin/env bash
+"$real_mv" "\$@" || exit
+case "\${*: -1}" in
+  */state/.claude-autoarm-pending)
+    if (set -C; : > "$home/claim-slowed") 2>/dev/null; then sleep 1.5; fi ;;
+esac
+SH
+  chmod +x "$fakebin/mv"
+  # shellcheck disable=SC2016 # the fake harness expands its variables inside its child shell.
+  FM_HOME="$home" FAKEBIN="$fakebin" "$dir/fake-claude" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    payload="{\"session_id\":\"sess-claude-mode\",\"stop_hook_active\":false}"
+    printf "%s\n" "$payload" | PATH="$FAKEBIN:$PATH" "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/autoarm.out" 2>&1 &
+    auto=$!
+    i=0
+    while [ ! -e "$FM_HOME/state/.claude-autoarm-pending" ] && [ "$i" -lt 200 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    printf "%s\n" "$payload" | CLAUDECODE=1 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 \
+      bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude > "$FM_HOME/guard.out" 2>&1
+    printf "%s\n" "$?" > "$FM_HOME/guard.status"
+    wait "$auto"
+  '
+  status=$(cat "$dir/guard.status" 2>/dev/null || true)
+  [ -e "$dir/claim-slowed" ] || fail "the integrated auto-arm never published its pending record"
+  expect_code 0 "$status" "--claude must wait out a real auto-arm firing that has not yet claimed"
+  [ ! -s "$dir/guard.out" ] || fail "--claude integrated pending wait produced output: $(cat "$dir/guard.out")"
+  assert_absent "$dir/state/.claude-autoarm-pending" "the auto-arm left its pending record behind"
+  pass "fm-turnend-guard --claude: the real auto-arm's pending record carries the guard to its claim"
+}
+
 test_hook_claude_mode_secondmate_reblocks_like_primary() {
   local dir pid out status
   dir=$(make_secondmate_dir "$TMP_ROOT/hook-claude-sm-reblock")
@@ -2746,6 +2876,11 @@ test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch
 test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open
 test_hook_claude_mode_allow_resets_budget
 test_hook_claude_mode_waits_for_late_claim
+test_hook_claude_mode_waits_for_pending_autoarm_claim
+test_hook_claude_mode_dead_pending_autoarm_blocks
+test_hook_claude_mode_foreign_session_pending_blocks
+test_hook_claude_mode_pending_autoarm_wait_is_bounded
+test_hook_claude_mode_integrated_pending_autoarm_carries_guard
 test_hook_claude_mode_secondmate_reblocks_like_primary
 test_hook_away_daemon_allows_between_watcher_cycles
 test_hook_away_daemon_allows_over_dead_watcher_lock

@@ -76,7 +76,11 @@
 #      build's lock-holding claim under the legacy abandonment proof) or to
 #      record a fresh actionable exit-2 outcome
 #      (state/.claude-autoarm-epoch) for this event epoch - either proof allows
-#      without consuming a continuation, so one event epoch yields exactly one recovery turn;
+#      without consuming a continuation. While this session's auto-arm firing
+#      is still alive and has not decided (state/.claude-autoarm-pending), keep
+#      waiting for those proofs up to FM_CLAUDE_AUTOARM_PENDING_WAIT_MS (default
+#      15000ms); that record never allows by itself. One event epoch yields
+#      exactly one recovery turn;
 #      the first fresh exhausted-failure epoch preserves the bounded progression,
 #      while later fresh failed epochs consume it instead of resetting it;
 #   4. only when neither materializes is the auto-arm genuinely absent: re-block
@@ -104,7 +108,9 @@ AGY_MODE=0
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
+PENDING_WAIT_MS=${FM_CLAUDE_AUTOARM_PENDING_WAIT_MS:-15000}
 case "$SYNC_WAIT_MS" in ''|*[!0-9]*) SYNC_WAIT_MS=800 ;; esac
+case "$PENDING_WAIT_MS" in ''|*[!0-9]*) PENDING_WAIT_MS=15000 ;; esac
 case "$EPOCH_FRESH" in ''|*[!0-9]*|0) EPOCH_FRESH=15 ;; esac
 case "$BLOCK_BUDGET" in ''|*[!0-9]*|0) BLOCK_BUDGET=3 ;; esac
 
@@ -215,6 +221,7 @@ BUDGET_LOCK="$STATE/.turnend-claude-blocks.lock"
 OWNER_LOCK="$STATE/.claude-autoarm.lock"
 FAILURE_NOTICE="$STATE/.claude-autoarm-failure-notified"
 FAILURE_ALARM="$STATE/.claude-autoarm-failure-alarmed"
+PENDING_FILE="$STATE/.claude-autoarm-pending"
 SESSION_ID=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // "unknown"' 2>/dev/null || printf 'unknown')
 budget_reset() {
   [ "$CLAUDE_MODE" -eq 1 ] || return 0
@@ -544,23 +551,46 @@ failure_episode_verified() {
   esac
 }
 
+# The auto-arm firing on this same Stop records state/.claude-autoarm-pending
+# before its slower gates and generation claim (bin/fm-claude-stop-autoarm.sh
+# "pending record"). That record only extends the wait, up to PENDING_WAIT_MS,
+# while its process is alive with a matching identity and belongs to this
+# guard's session; the stop is still allowed only by a proof in
+# autoarm_owns_recovery. A missing hook, a firing that stood down or died
+# without claiming, or a foreign session leaves the original SYNC_WAIT_MS
+# bound in force.
+autoarm_pending_for_session() {
+  local line pid session identity
+  [ "$SESSION_ID" != unknown ] || return 1
+  line=$(sed -n '1p' "$PENDING_FILE" 2>/dev/null || true)
+  case "$line" in
+    pid=*' 'session=*) : ;;
+    *) return 1 ;;
+  esac
+  pid=${line#pid=}
+  pid=${pid%% *}
+  session=${line#* session=}
+  [ "$session" = "$SESSION_ID" ] || return 1
+  fm_pid_alive "$pid" || return 1
+  identity=$(sed -n '2p' "$PENDING_FILE" 2>/dev/null || true)
+  [ -n "$identity" ] && [ "$(fm_pid_identity "$pid" 2>/dev/null || true)" = "$identity" ]
+}
+
 i=0
-while [ "$i" -lt $((SYNC_WAIT_MS / 100)) ]; do
+while :; do
   if autoarm_owns_recovery; then
     if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
       fm_failure_episode_reset "$STATE" || exit 2
     fi
     exit 0
   fi
+  if [ "$i" -ge $((SYNC_WAIT_MS / 100)) ]; then
+    [ "$i" -lt $((PENDING_WAIT_MS / 100)) ] || break
+    autoarm_pending_for_session || break
+  fi
   sleep 0.1
   i=$((i + 1))
 done
-if autoarm_owns_recovery; then
-  if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
-    fm_failure_episode_reset "$STATE" || exit 2
-  fi
-  exit 0
-fi
 
 # The auto-arm genuinely failed to establish: consume the bounded re-block
 # budget before considering the verified one-time attended fail-open.
