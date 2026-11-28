@@ -345,6 +345,17 @@ It allows the stop when any of these holds:
 - The auto-arm's generation claim is open.
 - `state/.claude-autoarm-epoch` contains a fresh actionable rewake owned by this event epoch.
 
+#### Pending auto-arm firing
+
+The auto-arm can take a second or more on a loaded host before it publishes its generation claim, so after a watcher cycle ends during a long turn the claim can land after the guard's short wait.
+To close that window, the auto-arm writes `state/.claude-autoarm-pending` as soon as it passes its scope check, when the Stop payload names a session.
+Line 1 records `pid=<pid> session=<session_id>`, and line 2 records that pid's identity.
+The auto-arm removes the record after its generation claim and on every exit.
+
+While the record names a live, identity-matched firing whose session equals this Stop's `session_id`, the guard keeps waiting past `FM_CLAUDE_AUTOARM_SYNC_WAIT_MS`, up to `FM_CLAUDE_AUTOARM_PENDING_WAIT_MS` (default 15000 milliseconds) in total.
+The record never allows a stop by itself; only the proofs above do.
+A missing auto-arm hook, a firing that stood down or died, a record from another session, or a Stop payload with no session id keeps the original wait and the re-block.
+
 #### Auto-arm generation claim
 
 The claim is the ledger entry itself.
@@ -612,6 +623,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - `FM_HOME` and `FM_STATE_OVERRIDE` precedence.
 - The live-lock and fresh-beacon guard predicate.
 - The cooperative `--claude` open-generation claim wait.
+- The extended wait for a live same-session pending auto-arm firing, and the re-block when that firing is dead, foreign, or never claims.
 - Monotonic failed-epoch progression.
 - Bounded attended fail-open.
 - Auto-arm-owned exhaustion alarms while the guard steps aside for open claims, including ordinary failures, pending and announced lost host hand-backs, and interruptions.
