@@ -2034,6 +2034,43 @@ test_build_shows_a_post_merge_call_linking_its_merged_mr() {
   pass "build shows a post-merge call linking its merged MR and holds back a call asking to review or merge a merged MR"
 }
 
+# The real case: aegis-855-review-comments asked whether the captain's review
+# comments on a merged MR should go into a follow-up MR, linked that MR as
+# merged, and the board held it back as asking to review or merge it. "Review"
+# naming the comments, findings or notes a review left is not an ask to review;
+# a card that asks for review of a merged MR is still held back.
+test_build_shows_a_follow_up_call_about_review_comments_on_a_merged_mr() {
+  local home data rc out
+  home=$(make_home merged-followup)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  printf '{"state":"merged"}\n' > "$home/forge/gitlab-gitlab.com_example_aegis-855"
+  printf '{"state":"merged"}\n' > "$home/forge/gitlab-gitlab.com_example_aegis-856"
+  jq '.captains_call += [
+    {"key":"aegis-855-review-comments","type":"decision","repo":"aegis",
+     "title":"Should your 12 MR 855 review comments go into a follow-up MR?",
+     "question":"Should your 12 MR 855 review comments go into a follow-up MR?",
+     "about":"MR 855 merged on 6 Nov before the comments were addressed.",
+     "options":[{"value":"follow-up","label":"Yes, open a follow-up MR for them (recommended)"},
+                {"value":"drop","label":"No, drop them"}],
+     "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/855","label":"MR 855 (merged)"}]},
+    {"key":"review-856","type":"decision","repo":"aegis","title":"Aegis follow-up",
+     "question":"Can you review aegis !856 before Friday?",
+     "options":[{"value":"yes","label":"Yes"},{"value":"later","label":"Later"}],
+     "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/856","label":"MR 856"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(FM_BEARINGS_BOARD_PR_TIMEOUT=5 run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a follow-up call stopped the whole board: $out"
+  assert_not_contains "$out" "aegis-855-review-comments" "a call about follow-up work on a merged MR's review comments was held back: $out"
+  assert_contains "$out" "undecided-card: review-856: names https://gitlab.com/example/aegis/-/merge_requests/856, already merged, and asks to review or merge it" \
+    "a call asking to review a merged MR was not held back: $out"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    ([.cards_to_fix[].key] | sort) == ["review-856"]
+    and ([.captains_call[] | select(.key == "aegis-855-review-comments")] | length) == 1
+  ' >/dev/null || fail "the board did not show the follow-up call and hold back only the review call: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}')"
+  pass "build shows a follow-up call about a merged MR's review comments and holds back a call asking to review a merged MR"
+}
+
 # The real case: a profile switch took jq off PATH for a fraction of a second
 # about every 20 minutes, and the board build failed. Here jq vanishes after its
 # first use in the first attempt - the attempt's shell still holds the old path,
@@ -2239,6 +2276,7 @@ test_build_flags_a_card_listing_a_link_twice
 test_build_keeps_a_card_linking_an_issue_and_one_of_its_comments
 test_build_flags_a_card_naming_a_merged_or_closed_mr
 test_build_shows_a_post_merge_call_linking_its_merged_mr
+test_build_shows_a_follow_up_call_about_review_comments_on_a_merged_mr
 test_build_retries_once_when_a_binary_vanishes
 test_build_does_not_retry_an_ordinary_failure
 test_build_flags_a_card_whose_option_marks_were_not_read
