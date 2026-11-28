@@ -122,6 +122,10 @@
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#                          A tmux or herdr pane whose agent waits on its own
+#                          tool command resets the timer while that command is
+#                          under FM_WEDGE_TOOL_DEFER_SECS (default 600, 0 off)
+#                          old (wedge_defer_tool_running).
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -525,6 +529,19 @@ SUSPEND_LEDGER_MAX=64  # recorded suspends kept for the awake-time ages (suspend
 # Set generously above any legitimate interval without observable progress,
 # including silent long tool calls, builds, or test runs.
 BUSY_TURN_MAX_SECS=${FM_BUSY_TURN_MAX_SECS:-3600}
+# A pane that reads idle while its agent waits on its own tool command - a
+# background build, a test run, a polling loop - is not wedged while that
+# command is young. WEDGE_TOOL_DEFER_SECS bounds how old the youngest such
+# command may be and still reset the wedge timer (wedge_defer_tool_running);
+# a command older than that, a hung one included, escalates unchanged within
+# WEDGE_TOOL_DEFER_SECS + STALE_ESCALATE_SECS of its start. 0 turns it off.
+WEDGE_TOOL_DEFER_SECS=${FM_WEDGE_TOOL_DEFER_SECS:-600}
+case "$WEDGE_TOOL_DEFER_SECS" in ''|*[!0-9]*) WEDGE_TOOL_DEFER_SECS=600 ;; esac
+# A process counts as a tool command only when it started at least this many
+# seconds after its parent and has itself run that long, so the agent's own
+# startup helpers and its momentary hook or status-line runs never count.
+WEDGE_TOOL_START_MARGIN_SECS=${FM_WEDGE_TOOL_START_MARGIN_SECS:-30}
+case "$WEDGE_TOOL_START_MARGIN_SECS" in ''|*[!0-9]*) WEDGE_TOOL_START_MARGIN_SECS=30 ;; esac
 # Optional foreground Pi model observation. Invalid/unset/zero stays off; a
 # current stream silent past this many seconds crosses BUSY_TURN_MAX_SECS early
 # and names that silence in its escalation reason.
@@ -2500,7 +2517,10 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # because its deferral restarts the idle timer. A T3 Code window gets one more
 # consult after that (wedge_defer_t3code_running): its transcript can stay
 # byte-identical through a long tool call, so the shared thread classification
-# is rechecked before active work is reported as a wedge. The opt-in operator
+# is rechecked before active work is reported as a wedge. A tmux or herdr pane
+# then gets the tool-command consult (wedge_defer_tool_running): an agent waiting
+# on its own young tool command resets the timer, and a command past
+# WEDGE_TOOL_DEFER_SECS escalates unchanged. The opt-in operator
 # guard consult (wedge_guard_evidence) runs after all of these, so a dead or
 # missing endpoint is never deferred by a guard, and a home without
 # config/wedge-evidence-guards never reaches it. An opted-in foreground Pi
@@ -2622,6 +2642,9 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           return 0
         fi
         if wedge_defer_t3code_running "$win" "$since_file" "$label" "$age"; then
+          return 0
+        fi
+        if wedge_defer_tool_running "$win" "$since_file" "$label" "$age"; then
           return 0
         fi
         guard_note=''
@@ -2783,6 +2806,74 @@ wedge_defer_t3code_running() {  # <window> <since-file> <triage-label> <idle-age
   clear_write_tracking "$(window_key "$win")"
   date +%s > "$since_file"
   triage_log "absorbed $label (T3 session still running, turn ${turn_age}s, idle ${age}s), timer reset: $win"
+  return 0
+}
+
+# pane_tool_command_age: print the age in seconds of the youngest tool command
+# under the pane process <root-pid>, or fail when there is none.
+# The pane's direct children are the agent itself (or its launcher) and never
+# count. Below them a process is a tool command when it started at least
+# WEDGE_TOOL_START_MARGIN_SECS after its parent and has run at least that long;
+# the walk stops at the first such process on each branch, so the processes a
+# command starts in turn (a polling loop's sleeps, a test runner's workers) never
+# make it look younger than it is. A pane whose root is the agent therefore
+# never defers, which keeps the unchanged escalation.
+pane_tool_command_age() {  # <root-pid>
+  local root=$1
+  case "$root" in ''|*[!0-9]*) return 1 ;; esac
+  LC_ALL=C ps -A -o pid= -o ppid= -o etime= 2>/dev/null | awk -v root="$root" \
+    -v margin="$WEDGE_TOOL_START_MARGIN_SECS" '
+    function secs(t,    d, n, i, a, x, s) {
+      d = 0
+      if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] }
+      n = split(t, a, ":"); s = 0
+      for (i = 1; i <= n; i++) s = s * 60 + a[i]
+      return d * 86400 + s
+    }
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      age[$1] = secs($3); kids[$2] = kids[$2] " " $1
+    }
+    END {
+      if (!(root in age)) exit 1
+      best = -1; top = 0
+      n = split(kids[root], d1, " ")
+      for (i = 1; i <= n; i++) stack[++top] = d1[i]
+      while (top > 0) {
+        p = stack[top--]
+        m = split(kids[p], c, " ")
+        for (j = 1; j <= m; j++) {
+          k = c[j]
+          if (age[p] - age[k] >= margin) {
+            if (age[k] >= margin && (best < 0 || age[k] < best)) best = age[k]
+          } else {
+            stack[++top] = k
+          }
+        }
+      }
+      if (best < 0) exit 1
+      print best
+    }'
+}
+
+# wedge_defer_tool_running: the tool-command consult of the wedge ladder. A
+# pane whose agent sits idle while its own tool command runs - in the
+# foreground or in the background - repaints nothing, so it reaches this
+# ladder as a quiet pane. When the backend can name the pane's root process
+# (fm_backend_pane_root_pid) and the youngest tool command under it
+# (pane_tool_command_age) is younger than WEDGE_TOOL_DEFER_SECS, the timer
+# resets without an escalation and without touching the escalation count.
+# The bound is measured from the command's own start, so a hung command still
+# surfaces, and an unreadable backend, pane, or process table escalates
+# unchanged. Returns 0 when it has handled the window, 1 to escalate.
+wedge_defer_tool_running() {  # <window> <since-file> <triage-label> <idle-age>
+  local win=$1 since_file=$2 label=$3 age=$4 root tool_age
+  [ "$WEDGE_TOOL_DEFER_SECS" -gt 0 ] || return 1
+  root=$(fm_backend_pane_root_pid "$(window_backend "$win")" "$win") || return 1
+  tool_age=$(pane_tool_command_age "$root") || return 1
+  [ "$tool_age" -lt "$WEDGE_TOOL_DEFER_SECS" ] || return 1
+  clear_write_tracking "$(window_key "$win")"
+  date +%s > "$since_file"
+  triage_log "absorbed $label (tool command running ${tool_age}s, idle ${age}s), timer reset: $win"
   return 0
 }
 
