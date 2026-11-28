@@ -4547,6 +4547,43 @@ test_a_relayed_child_question_is_one_board_card() {
   pass "a child question and its parent-log relay keyed by the child task are one row and one card"
 }
 
+# Real shape: a secondmate holds a captain call, then re-holds it with --until,
+# so the parent log carries the hold mirror key twice, undated and then dated.
+# The home's hold_until decides the card: a future date is a Charted Next wait,
+# an undated hold is a card today, and a date that has come is a card again.
+test_a_secondmate_hold_re_raised_with_until_waits_for_its_date() {
+  local home mate fakebin json payload
+  home=$(make_home mate-hold-until); write_fixture "$home"
+  mate=$(fixture_mate_home "$home")
+  sed -i '/^## Queued/a\
+- [ ] later-ack - Dismiss the later review? (repo: firstmate) (kind: captain) (hold: dismiss the later review once CI is green?) (hold-kind: captain) (hold-until: 2026-07-12)\
+- [ ] now-ack - Dismiss the current review? (repo: firstmate) (kind: captain) (hold: dismiss the current review?) (hold-kind: captain)\
+- [ ] due-ack - Dismiss the due review? (repo: firstmate) (kind: captain) (hold: dismiss the due review?) (hold-kind: captain) (hold-until: 2026-07-11)' \
+    "$mate/data/backlog.md"
+  cat >> "$home/state/mate.status" <<'EOF'
+needs-decision [key=captain-hold-later-ack-1] [at=1783790000]: captain hold later-ack: dismiss the later review?
+needs-decision [key=captain-hold-later-ack-1] [until=2026-07-12] [at=1783790100]: captain hold later-ack: dismiss the later review once CI is green?
+needs-decision [key=captain-hold-now-ack-1] [at=1783790200]: captain hold now-ack: dismiss the current review?
+needs-decision [key=captain-hold-due-ack-1] [at=1783790300]: captain hold due-ack: dismiss the due review?
+needs-decision [key=captain-hold-due-ack-1] [until=2026-07-11] [at=1783790400]: captain hold due-ack: dismiss the due review?
+EOF
+  fakebin=$(make_fakebin "$home")
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    (.decisions_open | any(.[]; .id == "mate/later-ack") | not)
+      and (.gates | any(.[]; .id == "later-ack" and .owner == "mate" and .hold_until == "2026-07-12"))
+      and (.decisions_open | any(.[]; .id == "mate/now-ack" and .hold_bucket == "live"))
+      and (.decisions_open | any(.[]; .id == "mate/due-ack" and .hold_bucket == "live"))
+  ' >/dev/null || fail "a re-held secondmate hold did not follow its home hold_until: $json"
+  payload=$(printf '%s' "$json" | "$ROOT/bin/fm-bearings-board-payload.sh" --snapshot -) \
+    || fail "the board payload failed"
+  [ "$(jq -r '[.captains_call[].key | select(test("(later|now|due)-ack$"))] | sort | join(",")' <<<"$payload")" = "due-ack,now-ack" ] \
+    || fail "only the undated and due holds belong on Captain's Call: $payload"
+  [ "$(jq '[.waiting[] | select(.key == "mate-later-ack")] | length' <<<"$payload")" = 1 ] \
+    || fail "the hold deferred to a later date did not wait in Charted Next: $payload"
+  pass "a secondmate hold re-raised with until waits for its date, and undated or due holds stay cards"
+}
+
 # A finished task whose last event names a live review page is a card.
 test_a_ready_review_page_is_a_board_row() {
   local home fakebin json
@@ -4978,6 +5015,7 @@ fm_test_run \
   test_busy_explicit_default_key_stays_on_captains_call \
   test_secondmate_questions_from_the_parent_log_survive_an_invalid_home \
   test_a_relayed_child_question_is_one_board_card \
+  test_a_secondmate_hold_re_raised_with_until_waits_for_its_date \
   test_a_ready_review_page_is_a_board_row \
   test_a_resolved_status_question_is_not_a_board_row \
   test_a_question_hold_in_a_hidden_bucket_still_reaches_the_board \
