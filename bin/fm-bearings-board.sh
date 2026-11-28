@@ -151,6 +151,20 @@
 # refresher folds it into its fingerprint, so a new or stale file, or a call
 # closing, rebuilds the board.
 #
+# DUPLICATE CARDS. After that merge, build keys every live card in
+# `captains_call` and `cards_to_fix` by (home, decision id): a held-task card
+# by its `context.task` (`<home>/<task>`, or a bare main task), so its id is
+# the task; a status card by its `status.[<mate>.]<task>.<key>` key, its id the
+# task for key `default` and otherwise the key; and a bearings verdict whose
+# key, less its `<home>.` prefix, starts `captain-hold-` by that key with the
+# prefix and a trailing `-N` stripped. Another bearings verdict names the card
+# itself, not a second card, so it is not keyed. When two or more cards share
+# a key, build keeps the held-task card, otherwise the first in build order
+# (`captains_call`, then the build's own held-back cards, then the verdicts in
+# file order; cards carry no time, so this stands for the oldest), and files
+# each other one in `cards_to_fix` with problem "duplicate of <kept key>:
+# answer there", taking it out of `captains_call`.
+#
 # The validator's reservation scope must equal the adapter's reconcile
 # classification scope, which is all card types because the captured payload
 # carries no card type. Its meaning, and the reason it can never reach the
@@ -622,6 +636,44 @@ merge_broken_verdicts() {  # <verdicts-json>  (payload on stdin)
     | if $v.note then .cards_to_fix_note = $v.note else del(.cards_to_fix_note) end'
 }
 
+# Mark every live card past the first for one decision as a duplicate (see
+# DUPLICATE CARDS in the header).
+mark_duplicate_cards() {  # (payload on stdin)
+  jq -c '
+    def hold_id: if startswith("captain-hold-") then ltrimstr("captain-hold-") | sub("-[0-9]+$"; "") else . end;
+    def task_ref: index("/") as $i
+      | if $i == null then {home: "main", id: .} else {home: .[:$i], id: .[($i + 1):]} end;
+    def status_ref($task): .key | ltrimstr("status.") as $r
+      | ( if ($r | startswith($task + ".")) then {home: "main", dk: $r[(($task | length) + 1):]}
+          else ($r | index("." + $task + ".")) as $i
+            | if $i == null then null else {home: $r[:$i], dk: $r[($i + ($task | length) + 2):]} end end )
+      | if . == null then null
+        else {home, id: (if .dk == "default" then $task else (.dk | hold_id) end)} end;
+    def ref: if .home != null then
+        .home as $h | .key
+        | (if $h != "main" and startswith($h + ".") then .[(($h | length) + 1):] else . end)
+        | if startswith("captain-hold-") then {home: $h, id: hold_id} else null end
+      elif (.key | startswith("status.")) then status_ref(.task | tostring | sub("^.*/"; ""))
+      else .task | tostring | task_ref end;
+    ( [ (.captains_call // [] | to_entries[]
+         | {where: "call", i: .key, key: .value.key, task: (.value.context.task // .value.key),
+            held: (.value.from_status != true and (.value.key | startswith("status.") | not))}),
+        (.cards_to_fix // [] | to_entries[]
+         | {where: "fix", i: .key, key: .value.key, task: .value.task, home: .value.home,
+            held: (.value.home == null and (.value.key | startswith("status.") | not))}) ]
+      | map(. + {ref: ref} | select(.ref != null))
+      | group_by([.ref.home, .ref.id]) | map(select(length > 1))
+      | map(sort_by([.where == "fix", .i]) | (map(select(.held))[0] // .[0]) as $kept
+            | .[] | select(. != $kept) | {where, key, kept: $kept.key}) ) as $dups
+    | ($dups | map(select(.where == "call")) | map({(.key): .kept}) | add // {}) as $call
+    | ($dups | map(select(.where == "fix")) | map({(.key): .kept}) | add // {}) as $fix
+    | .cards_to_fix = ( (.cards_to_fix // [] | map(if $fix[.key] then .problem = "duplicate of \($fix[.key]): answer there" else . end))
+        + [ .captains_call // [] | .[] | select($call[.key] != null)
+            | {key, task: (.context.task // .key), title, problem: "duplicate of \($call[.key]): answer there"} ] )
+    | .captains_call |= map(select($call[.key] == null))
+    | if .cards_to_fix == [] then del(.cards_to_fix) else . end'
+}
+
 # Publish the held-back cards as `<task>\t<key>\t<problem>[\t<home>]` lines at
 # <state>/board-cards-to-fix, which bin/fm-wake-drain.sh presents to main as
 # CARDS TO FIX, or remove that file when no card was held back.
@@ -1007,6 +1059,9 @@ command_build() {
   [ -z "$note" ] || printf 'fm-bearings-board: %s\n' "$note" >&2
   if ! json=$(merge_broken_verdicts "$verdicts" < "$effective") || ! printf '%s\n' "$json" > "$effective"; then
     rm -f -- "$effective"; rm -rf -- "$stage"; fail "cannot merge the bearings broken card verdicts: $data"
+  fi
+  if ! json=$(mark_duplicate_cards < "$effective") || ! printf '%s\n' "$json" > "$effective"; then
+    rm -f -- "$effective"; rm -rf -- "$stage"; fail "cannot mark the duplicate cards: $data"
   fi
   # Only a card that links a Lavish page needs the server's session listing.
   sessions='{}'
