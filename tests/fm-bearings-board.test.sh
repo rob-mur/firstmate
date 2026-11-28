@@ -1463,6 +1463,49 @@ test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix() {
   pass "build merges each fresh bearings broken verdict into cards to fix once with its home, and notes a stale or malformed file instead"
 }
 
+# The real case: cd-1099-design and cd-1100-design each showed as a held card
+# in Captain Call and again in Broken as cd.captain-hold-cd-110x-design-1, two
+# live cards for one decision. Cards are keyed by (home, decision id); the
+# held-task card is kept, otherwise the first, and every other card for that
+# decision is filed in Broken as a duplicate to answer at the kept one.
+test_build_marks_a_second_card_for_one_decision_as_a_duplicate() {
+  local home data
+  home=$(make_home duplicate-cards)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  jq '.captains_call += [
+    {"key":"cd-1099-design","type":"decision","repo":"cd","title":"Pick the design?",
+     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "links":[{"url":"https://example.org/cd-1099","label":"Design"}],
+     "context":{"task":"cd/cd-1099-design"}},
+    {"key":"status.cd.cd-1099-design.default","type":"decision","repo":"cd","title":"Pick the design?",
+     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "links":[{"url":"https://example.org/cd-1099","label":"Design"}],"from_status":true,
+     "context":{"task":"cd-1099-design"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  jq -n --arg at "$(date -u +%FT%TZ)" '{as_of: $at, cards: [
+      {key: "cd.captain-hold-cd-1099-design-1", reason: "no recommended option", owner_home_id: "cd", version: "a1"},
+      {key: "pdm.captain-hold-cd-1099-design-1", reason: "another home", owner_home_id: "pdm", version: "a2"},
+      {key: "cd.captain-hold-z-1", reason: "first z", owner_home_id: "cd", version: "z1"},
+      {key: "cd.captain-hold-z-2", reason: "second z", owner_home_id: "cd", version: "z2"},
+      {key: "cd.cd-1099-design", reason: "the held card itself", owner_home_id: "cd", version: "c1"}]}' \
+    > "$home/state/board-broken.json"
+  run_board "$home" build "$data" >/dev/null 2>&1 || fail "a build with duplicate cards failed"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    def fix($k): [.cards_to_fix[] | select(.key == $k) | .problem];
+    ([.captains_call[] | select(.key == "cd-1099-design")] | length) == 1
+    and ([.captains_call[] | select(.key == "status.cd.cd-1099-design.default")] | length) == 0
+    and fix("status.cd.cd-1099-design.default") == ["duplicate of cd-1099-design: answer there"]
+    and fix("cd.captain-hold-cd-1099-design-1") == ["duplicate of cd-1099-design: answer there"]
+    and fix("pdm.captain-hold-cd-1099-design-1") == ["another home"]
+    and fix("cd.captain-hold-z-1") == ["first z"]
+    and fix("cd.captain-hold-z-2") == ["duplicate of cd.captain-hold-z-1: answer there"]
+    and fix("cd.cd-1099-design") == ["the held card itself"]' >/dev/null \
+    || fail "the duplicate cards were not marked against the kept card: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: [.cards_to_fix[] | {key, problem}]}')"
+  grep -qxF $'cd-1099-design\tstatus.cd.cd-1099-design.default\tduplicate of cd-1099-design: answer there' "$home/state/board-cards-to-fix" \
+    || fail "the cards-to-fix record does not carry the duplicate status card: $(cat "$home/state/board-cards-to-fix")"
+  pass "build keeps the held card for a decision and files every other card for it as a duplicate"
+}
+
 # A bearings verdict for a main-home captain call that is no longer open - done
 # by withdraw or by the captain's answer - is not a card to fix, while one for a
 # still-open held call is.
@@ -2208,6 +2251,7 @@ test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
+test_build_marks_a_second_card_for_one_decision_as_a_duplicate
 test_build_reads_a_question_anywhere_in_the_reason
 test_build_flags_a_heading_that_packs_several_calls
 test_build_flags_a_cut_heading_and_a_dangling_background
