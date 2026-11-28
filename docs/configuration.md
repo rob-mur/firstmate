@@ -2213,6 +2213,22 @@ When the file is absent, routing falls back to registry entries that name the si
 A malformed line or an unregistered project is an error rather than a guess, and two projects sharing the deciding entry are reported as ambiguous.
 Snapshots and their metadata live under `<home>/.lavish/snapshots/`; `bin/fm-lavish-url.sh` owns the matching order, the snapshot record, and the routing output.
 
+## Board verdicts command (config/board-verdicts-command)
+
+The optional local, gitignored `config/board-verdicts-command` keeps the bearings board's Broken verdicts in `state/board-broken.json` current while no board editor is open.
+It holds one shell command line; blank lines and `#` lines are ignored, and the file is home-local and not inherited by secondmate homes.
+For the bearings board, the line runs the bearings checkout's `run` script in its verdicts mode:
+
+```
+TUI_BOARD_HOME="$FM_HOME" TUI_BOARD_BROKEN="$FM_STATE/board-broken.json" <bearings checkout>/run --verdicts
+```
+
+That mode only computes the verdicts and rewrites the verdicts file: it records none of the captain's saved answers, writes no card or board file, and sends nothing to firstmate.
+`bin/fm-board-refresh.sh` runs the command, with this home's `FM_HOME` and `FM_STATE` set, on each refresh pass that is not already skipped for an ended or unreachable board, before it decides whether the board inputs changed.
+When the file is absent or has no command line, nothing runs.
+A command that fails or times out never fails the refresh, and the first failure of an episode is logged once in `state/.board-refresh.log`.
+The script's header owns the timeout, the failure log, and how republished verdicts count as a change.
+
 ## Home brief include (config/brief-include.md)
 
 The optional local, gitignored `config/brief-include.md` adds standing worker instructions to every ship and scout brief.
