@@ -78,9 +78,11 @@
 # merged cannot ask for its review. A card asks for review or merge when any of
 # its prompts (`question`, `decide`, `title`) is a merge ask (is_merge_ask in
 # bin/fm-bearings-question-lib.sh, read with the card's options) or names a
-# review ("review", "reviewed", "re-review" ... as a word). Any other card - a
-# rollout, deploy, or other post-merge question that links the PR it follows -
-# keeps its merged link and reaches the captain. Only `links` is judged: it
+# review ("review", "reviewed", "re-review" ... as a word) other than the
+# comments, findings, notes, threads, remarks or suggestions a review left
+# ("review comments"). Any other card - a rollout, deploy, follow-up for review
+# comments, or other post-merge question that links the PR it follows - keeps
+# its merged link and reaches the captain. Only `links` is judged: it
 # carries what the hold itself names (its --link values and the urls in its
 # reason), while `pr_url` is only the PR the task recorded, which may be an
 # earlier, merged round of a question that is still live.
@@ -266,7 +268,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
            | select(length > 1) | .[0] | dup_norm),
           ($urls | group_by(.)[] | select(length > 1) | .[0] | dup_norm) ] | unique ) as $dups
     | ( [.question, .decide, .title] | map(text) | map(select(length > 0)) ) as $asked
-    | ( any($asked[]; test("(^|[^a-z-])(re-?)?review(s|ed|ing)?([^a-z-]|$)"; "i"))
+    | ( any($asked[]; test("(^|[^a-z-])(re-?)?review(s|ed|ing)?(?![[:space:]]+(comment|finding|note|thread|remark|suggestion)s?([^a-z]|$))([^a-z-]|$)"; "i"))
         or (.options as $o | any($asked[]; {reason_full: ., choices: {options: $o}} | is_merge_ask(.))) ) as $pr_ask
     | ( if $pr_ask then $urls | map(link_norm) | unique
           | map(select($states[.] != null) | "names \(.), already \($states[.]), and asks to review or merge it")
