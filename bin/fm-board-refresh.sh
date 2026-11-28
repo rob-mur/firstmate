@@ -97,8 +97,9 @@
 #     records and their config, the board code and template, and each local
 #     secondmate home's task records, statuses, inboxes, reconcile requests,
 #     and summary less its generation, observation and expiry stamps, and the
-#     bearings Broken verdicts in state/board-broken.json), by
-#     path, size, and mtime, so a deleted file counts as a change. The payload
+#     bearings Broken verdicts in state/board-broken.json, which counts by
+#     its content less as_of instead), by path, size, and mtime, so a deleted
+#     file counts as a change. The payload
 #     also reads live inputs no file shows (worker liveness, PR and MR state on
 #     the forge, and the date), so a matching signature skips the pass only
 #     while it is younger than FM_BOARD_REFRESH_MAX_AGE seconds (default 300);
@@ -110,6 +111,23 @@
 #     when fleet state has not moved; an attempt, even a failed one, records it
 #     and the input signature, so a refused payload is not retried until fleet
 #     state or the template changes again or the signature ages out.
+# Before taking that signature, a pass that got past the two skips above runs
+# the home's optional board verdicts command (config/board-verdicts-command,
+# docs/configuration.md "Board verdicts command"), so the bearings Broken
+# verdicts stay current while no board editor runs: the command is one shell
+# command line that computes the verdicts and rewrites state/board-broken.json,
+# and this pass then reads them like any other input. It runs with this home's
+# FM_HOME and FM_STATE, no standard input, its output discarded, and at most
+# FM_BOARD_REFRESH_VERDICTS_TIMEOUT seconds (default 60). Without the file, or
+# with only blank and # lines in it, nothing runs. A command that fails or times
+# out never changes the pass or its exit status: the first failure of an episode
+# logs one line naming its status and last stderr line (a repeat of the same
+# failure logs nothing more, and the next success ends the episode, through
+# state/.board-refresh.verdicts-failed). Because each such run rewrites the file
+# with a fresh as_of, the input signature reads board-broken.json by its content
+# less `as_of` rather than by its size and mtime, so republishing the same
+# verdicts is not a change; the maximum age above still forces a pass well
+# before a file stops being rewritten would turn stale.
 # Every pass logs one line to state/.board-refresh.log (last 20 lines kept):
 # "rebuilt board", the failure, or the skip and its reason. A skip that repeats
 # the newest line replaces it, carrying the latest time and a count since the
@@ -170,6 +188,9 @@ MIN_INTERVAL="${FM_BOARD_REFRESH_MIN_INTERVAL:-60}"
 MAX_AGE="${FM_BOARD_REFRESH_MAX_AGE:-300}"
 LOCK_TTL="${FM_BOARD_REFRESH_LOCK_TTL:-300}"
 NOTIFY_TIMEOUT="${FM_BOARD_REFRESH_NOTIFY_TIMEOUT:-20}"
+VERDICTS_TIMEOUT="${FM_BOARD_REFRESH_VERDICTS_TIMEOUT:-60}"
+VERDICTS_COMMAND="$CONFIG/board-verdicts-command"
+VERDICTS_FAILED="$STATE/.board-refresh.verdicts-failed"
 # FM_BOARD_REFRESH_SEND replaces the fm-send command (tests only).
 SEND="${FM_BOARD_REFRESH_SEND:-$SCRIPT_DIR/fm-send.sh}"
 TEMPLATE="${FM_BEARINGS_BOARD_TEMPLATE:-$SCRIPT_DIR/../.agents/skills/bearings/assets/board-template.html}"
@@ -399,6 +420,37 @@ log_skip() {
 . "$SCRIPT_DIR/fm-lavish-path-lib.sh"
 lavish_reachable() { fm_lavish_reachable "$LAVISH_DIR"; }
 
+# Run the configured board verdicts command, if any; see the header. Its
+# outcome never fails the pass.
+publish_verdicts() {
+  local cmd err rc last
+  [ -f "$VERDICTS_COMMAND" ] || return 0
+  cmd=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$VERDICTS_COMMAND" 2>/dev/null)
+  [ -n "$cmd" ] || return 0
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$SCRIPT_DIR/fm-timeout-lib.sh" 2>/dev/null || return 0
+  err=$(mktemp "$STATE/.board-refresh.verdicts.XXXXXX") || return 0
+  FM_HOME="$FM_HOME" FM_STATE="$STATE" fm_run_timed "$VERDICTS_TIMEOUT" \
+    bash -c "$cmd" </dev/null >/dev/null 2>"$err"
+  rc=$?
+  if [ "$rc" = 0 ]; then
+    rm -f "$err" "$VERDICTS_FAILED"
+    return 0
+  fi
+  last=$(grep -v '^[[:space:]]*$' "$err" 2>/dev/null | tail -n 1)
+  rm -f "$err"
+  if [ "$rc" = 124 ]; then
+    last="board verdicts command timed out after ${VERDICTS_TIMEOUT}s"
+  else
+    last="board verdicts command failed (status $rc)${last:+: $last}"
+  fi
+  if [ ! -f "$VERDICTS_FAILED" ] || [ "$(cat "$VERDICTS_FAILED")" != "$last" ]; then
+    printf '%s\n' "$last" >"$VERDICTS_FAILED"
+    log "$last"
+  fi
+  return 0
+}
+
 # A digest of every local file the payload reads; see the header for the list.
 input_signature() {
   perl -e '
@@ -429,7 +481,17 @@ input_signature() {
     }
     add_tasks($state);
     add_globs($state, qw(procevent-inbox/lavish-*.result *.merge-authority
-                         .afk .afk-contract .afk-return-catchup board-broken.json));
+                         .afk .afk-contract .afk-return-catchup));
+    # The verdicts by content less as_of, so republishing them is no change.
+    if (open my $vh, "<", "$state/board-broken.json") {
+      local $/;
+      my $raw = <$vh> // "";
+      close $vh;
+      my $json = JSON::PP->new->canonical;
+      my $tree = eval { $json->decode($raw) };
+      if (ref $tree eq "HASH") { delete $tree->{as_of}; $raw = $json->encode($tree) }
+      $md5->add("board-broken\0$raw\n");
+    }
     add_globs($data, qw(backlog.md board-priority.txt secondmates.md
                         */report.md */contributions.json));
     add_globs($config, "contribution-review-bots");
@@ -492,6 +554,7 @@ refresh_once() {
     log_skip "skipped: lavish-axi is not on PATH and no earlier refresh recorded where it is"
     return 1
   fi
+  publish_verdicts
   inputs=$(input_signature 2>/dev/null) || inputs=
   if [ "$FORCE" != 1 ] && inputs_unchanged "$inputs"; then
     log_skip "skipped: no input changed since the last pass"
