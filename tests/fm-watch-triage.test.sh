@@ -2451,10 +2451,15 @@ test_new_hash_without_a_suspend_still_surfaces() {
 
 test_resume_usage_limit_notice_still_surfaces() {
   local dir
-  dir=$(resume_fixture resume-usage-limit 'Your usage limit has reset · Press enter to continue' \
+  # The usage-limit deferral owns a limit pane across a resume too. A limit
+  # whose reset is still ahead wakes once on first sight of its episode; a pane
+  # that already says the limit has reset gets one continue steer, not a wake.
+  dir=$(resume_fixture resume-usage-limit "You've hit your weekly limit · resets Jan 5, 2099, 3pm (UTC)" \
     'done: PR https://example.test/pr/3' 600)
   resume_round "$dir" exit || fail "a usage-limit notice that changed across a resume was absorbed"
   [ "$(resume_stale_wakes "$dir")" -eq 1 ] || fail "a usage-limit change across a resume did not queue a stale wake"
+  grep -F 'usage-limit wait until' "$dir/watch.out" >/dev/null \
+    || fail "the post-resume usage-limit wake did not come from the usage-limit deferral: $(cat "$dir/watch.out")"
   pass "after a host resume, a pane showing a usage-limit notice still surfaces"
 }
 
