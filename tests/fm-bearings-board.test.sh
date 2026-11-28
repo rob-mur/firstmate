@@ -1463,6 +1463,44 @@ test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix() {
   pass "build merges each fresh bearings broken verdict into cards to fix once with its home, and notes a stale or malformed file instead"
 }
 
+# A bearings verdict for a main-home captain call that is no longer open - done
+# by withdraw or by the captain's answer - is not a card to fix, while one for a
+# still-open held call is.
+test_build_skips_bearings_broken_verdicts_for_closed_captain_calls() {
+  local home data hold out
+  home=$(make_home broken-closed-holds)
+  data="$home/payload.json"
+  hold=$ROOT/bin/fm-captain-hold.sh
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  for id in withdrawn-call answered-call open-call; do
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+      "$hold" hold "$id" --title "Call $id" --reason "pick one" --repo sample >/dev/null \
+      || fail "could not hold $id"
+  done
+  printf 'A duplicate of a call another home holds.\n' > "$home/evidence.txt"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    "$hold" withdraw withdrawn-call --evidence "$home/evidence.txt" --reason "duplicate" >/dev/null \
+    || fail "could not withdraw withdrawn-call"
+  printf 'Go with the first option.\n' > "$home/decision.txt"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    "$hold" answer answered-call --decision-file "$home/decision.txt" >/dev/null \
+    || fail "could not answer answered-call"
+  write_valid_payload "$data"
+  jq -n --arg at "$(date -u +%FT%TZ)" '{as_of: $at, cards: [
+      {key: "withdrawn-call", reason: "not a question", owner_home_id: "main", version: "w1"},
+      {key: "answered-call", reason: "not a question", owner_home_id: "main", version: "a1"},
+      {key: "open-call", reason: "not a question", owner_home_id: "main", version: "o1"}]}' \
+    > "$home/state/board-broken.json"
+  out=$(run_board "$home" build "$data" 2>&1) || fail "a build with verdicts for closed calls failed: $out"
+  extract_payload "$home/.lavish/bearings-board.html" \
+    | jq -e '[.cards_to_fix[]? | select(.home != null) | .key] == ["open-call"]' >/dev/null \
+    || fail "a closed captain call stayed in cards to fix, or the open one left: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '.cards_to_fix')"
+  assert_equals "open-call" "$(cut -f2 "$home/state/board-cards-to-fix" | paste -sd ' ' -)" \
+    "the cards-to-fix record does not hold only the open call"
+  pass "build skips bearings broken verdicts for main-home captain calls already closed and keeps open held ones"
+}
+
 test_build_accepts_explicit_decisions_and_in_person_actions() {
   local home data
   home=$(make_home explicit-decision)
@@ -2142,6 +2180,7 @@ test_a_page_its_task_status_names_links_the_hold_card
 test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
+test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
 test_build_reads_a_question_anywhere_in_the_reason
 test_build_flags_a_heading_that_packs_several_calls
 test_build_flags_a_cut_heading_and_a_dangling_background
