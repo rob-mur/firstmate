@@ -1702,6 +1702,20 @@ fm_backend_agent_state() {  # <backend> <target>
   esac
 }
 
+# fm_backend_pane_root_pid: print the pid at the root of <target>'s pane
+# process tree (the pane's shell). Only backends that can name that process
+# from the local process table answer; every other backend, and every read
+# failure, returns 1 so a caller keeps its behaviour for an unreadable tree.
+fm_backend_pane_root_pid() {  # <backend> <target>
+  local backend=$1 target=$2
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux) fm_backend_tmux_pane_root_pid "$target" ;;
+    herdr) fm_backend_herdr_pane_root_pid "$target" ;;
+    *) return 1 ;;
+  esac
+}
+
 # Backward-compatible three-state view for existing callers. An
 # authoritatively missing endpoint is confidently not a live agent, while every
 # ambiguous, unreadable, or unverified result stays unknown.

@@ -384,6 +384,15 @@ fm_backend_tmux_foreground_pids() {  # <target>
       done
 }
 
+# fm_backend_tmux_pane_root_pid: print <target>'s pane process id, the root
+# of the pane's process tree, or fail when tmux cannot name a numeric one.
+fm_backend_tmux_pane_root_pid() {  # <target>
+  local pid
+  pid=$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null) || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$pid"
+}
+
 fm_backend_tmux_foreground_argv0s() {  # <target>
   local target=$1 tty pid pgid tpgid comm args argv0
   tty=$(tmux display-message -p -t "$target" '#{pane_tty}' 2>/dev/null) || return 0
