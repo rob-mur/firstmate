@@ -66,8 +66,10 @@
 # a clause break (", should the captain?"), its choices taken out into the
 # options. Such a card is held back, not reworded.
 # A card also lists each link once: two spellings of its `links` urls and
-# `pr_url` that differ only by trailing slashes or a `#fragment`, or one url
-# repeated within `links`, name the card. A `pr_url` repeated exactly in
+# `pr_url` that differ only by trailing slashes, or one url repeated within
+# `links`, name the card. A `#fragment` makes a different link (a comment on an
+# issue is not the issue), so a url with one and the same url without it are
+# both kept. A `pr_url` repeated exactly in
 # `links` is not a duplicate: the board shows it once, and the payload builder
 # emits that shape whenever a reason cites the task's own PR.
 # A card must not ask to review or merge a PR/MR that is already over: when the
@@ -217,6 +219,8 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     def text: if type == "string" then gsub("^[[:space:]]+|[[:space:]]+$"; "") else "" end;
     def asks: text | contains("?");
     def link_norm: sub("#.*$"; "") | sub("/+$"; "");
+    def dup_norm: index("#") as $i
+      | if $i == null then sub("/+$"; "") else (.[:$i] | sub("/+$"; "")) + .[$i:] end;
     .captains_call[]
     | select(.type != "merge")
     | .options |= map(select(.value != "reconcile"))
@@ -258,9 +262,9 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
          | until(length == 0 or (.[-1] == length - 1); .[:-1]) | length ] | max // 0) as $letters
     | ((.links // [] | length) > 0 or ((.pr_url // "") | length) > 0 or .no_link == true) as $linked
     | [ .links[]?.url | strings | select(length > 0) ] as $urls
-    | ( [ ([ $urls[], (.pr_url | strings | select(length > 0)) ] | unique | group_by(link_norm)[]
-           | select(length > 1) | .[0] | link_norm),
-          ($urls | group_by(.)[] | select(length > 1) | .[0] | link_norm) ] | unique ) as $dups
+    | ( [ ([ $urls[], (.pr_url | strings | select(length > 0)) ] | unique | group_by(dup_norm)[]
+           | select(length > 1) | .[0] | dup_norm),
+          ($urls | group_by(.)[] | select(length > 1) | .[0] | dup_norm) ] | unique ) as $dups
     | ( [.question, .decide, .title] | map(text) | map(select(length > 0)) ) as $asked
     | ( any($asked[]; test("(^|[^a-z-])(re-?)?review(s|ed|ing)?([^a-z-]|$)"; "i"))
         or (.options as $o | any($asked[]; {reason_full: ., choices: {options: $o}} | is_merge_ask(.))) ) as $pr_ask

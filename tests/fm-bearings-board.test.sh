@@ -1834,9 +1834,10 @@ test_build_flags_a_card_without_recorded_choices_or_a_link() {
 }
 
 # A card lists each link once. Two spellings of one url across `links` and
-# `pr_url` that differ only by a trailing slash or a #fragment, or one url
-# repeated in `links`, hold the card back naming that link; a `pr_url` repeated
-# exactly in `links`, which the board shows once, does not.
+# `pr_url` that differ only by a trailing slash, or one url repeated in
+# `links`, hold the card back naming that link; a `pr_url` repeated exactly in
+# `links`, which the board shows once, does not. The slash-and-fragment card is
+# held back for its trailing slash; its #note_1 link is a different link.
 test_build_flags_a_card_listing_a_link_twice() {
   local home data rc out
   home=$(make_home duplicate-links)
@@ -1861,7 +1862,7 @@ test_build_flags_a_card_listing_a_link_twice() {
   set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
   [ "$rc" -eq 0 ] || fail "cards listing a link twice stopped the whole board: $out"
   assert_contains "$out" "undecided-card: slash-and-fragment: duplicate link (https://gitlab.com/example/cd/-/merge_requests/948 is listed more than once: keep one)" \
-    "spellings differing by a trailing slash or fragment were not named as one duplicate link: $out"
+    "spellings differing by a trailing slash were not named as one duplicate link: $out"
   assert_contains "$out" "undecided-card: repeated-in-links: duplicate link (https://example.org/runbook is listed more than once: keep one)" \
     "a url repeated in links was not named: $out"
   assert_not_contains "$out" "pr-url-echoed" "a pr_url echoed exactly in links was flagged: $out"
@@ -1869,7 +1870,32 @@ test_build_flags_a_card_listing_a_link_twice() {
     ([.cards_to_fix[].key] | sort) == ["repeated-in-links", "slash-and-fragment"]
     and ([.captains_call[] | select(.key == "pr-url-echoed")] | length) == 1
   ' >/dev/null || fail "the board did not hold back exactly the duplicate-link cards: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}')"
-  pass "build holds back a card listing one link more than once, after normalising trailing slashes and fragments"
+  pass "build holds back a card listing one link more than once, after normalising trailing slashes"
+}
+
+# The real case: pdm-179-range-manifest linked both an issue and one comment
+# on it (issues/179 and issues/179#issuecomment-38124) and sat in Broken as a
+# duplicate link. A url with a #fragment names a different thing than the url
+# without it, so the card reaches the board.
+test_build_keeps_a_card_linking_an_issue_and_one_of_its_comments() {
+  local home data rc out
+  home=$(make_home fragment-link)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  jq '.captains_call += [
+    {"key":"issue-and-comment","type":"decision","repo":"pdm","title":"Range manifest?",
+     "question":"Adopt the range manifest?","options":[{"value":"adopt","label":"Adopt"},{"value":"wait","label":"Wait"}],
+     "links":[{"url":"https://github.com/example/pdm/issues/179","label":"Issue 179"},
+              {"url":"https://github.com/example/pdm/issues/179#issuecomment-38124","label":"Comment on 179"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a card linking an issue and its comment stopped the board: $out"
+  assert_not_contains "$out" "issue-and-comment" "an issue and one of its comments were flagged as one duplicate link: $out"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    ([.captains_call[] | select(.key == "issue-and-comment")] | length) == 1
+    and ([.cards_to_fix[]? | select(.key == "issue-and-comment")] | length) == 0
+  ' >/dev/null || fail "the issue-and-comment card did not reach Captain Call: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}')"
+  pass "build keeps a card linking an issue and one comment on it as two links"
 }
 
 # The real case: helm-charts !772 merged at 14:41Z and a card asking for its
@@ -2167,6 +2193,7 @@ test_a_card_that_names_a_page_title_links_that_page() {
 test_path_is_stable_and_home_scoped
 test_build_flags_a_card_without_recorded_choices_or_a_link
 test_build_flags_a_card_listing_a_link_twice
+test_build_keeps_a_card_linking_an_issue_and_one_of_its_comments
 test_build_flags_a_card_naming_a_merged_or_closed_mr
 test_build_shows_a_post_merge_call_linking_its_merged_mr
 test_build_retries_once_when_a_binary_vanishes
