@@ -161,6 +161,13 @@
 #                          fm-pr-check.sh scan could not record, or whose
 #                          merge watch it could not arm in time; the line
 #                          names the task, the PR, and the refusal or timeout
+#   check: self-follow: <line>
+#                          with config/self-update-source carrying "auto", the
+#                          check sweep's fm-self-follow.sh poll saw the source
+#                          branch move and the detached update finished: the
+#                          primary's old..new, whether instructions changed
+#                          (re-read AGENTS.md), and each second mate's restart
+#                          outcome, or the reason the move was refused
 #   check: record hygiene: <lines>
 #                          with config/record-hygiene present, the heartbeat's
 #                          background record-hygiene scan found a new set of
@@ -5181,6 +5188,18 @@ EOF
       reason="check: park-on-review: $(printf '%s' "$park_out" | paste -sd ';' - | sed 's/;/; /g')"
       touch "$STATE/.last-check"
       wake "$reason"
+    fi
+    # Opt-in following of the self-update source branch (config/self-update-
+    # source with "auto"; bin/fm-self-follow.sh owns the bounded poll, the
+    # detached update run, and records its wake before printing it).
+    if [ -e "$FM_HOME/config/self-update-source" ]; then
+      follow_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_ROOT_OVERRIDE="$FM_ROOT" \
+        "$SCRIPT_DIR/fm-self-follow.sh" poll 2>/dev/null) || true
+      if [ -n "$follow_out" ]; then
+        reason="check: self-follow: $(printf '%s' "$follow_out" | paste -sd ';' - | sed 's/;/; /g')"
+        touch "$STATE/.last-check"
+        wake "$reason"
+      fi
     fi
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"
