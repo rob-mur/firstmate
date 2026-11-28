@@ -845,6 +845,28 @@ test_every_question_card_gets_real_default_choices() {
   pass "every question card gets real default choices and authored options still win"
 }
 
+# A needs-decision that lists numbered problems before its lettered choices
+# offers the lettered choices, and the one marked recommended is the card's
+# recommendation.
+test_lettered_choices_win_over_a_numbered_problem_list() {
+  local snap="$TMP_ROOT/numbered-problems.json" p
+  write_snapshot "$TMP_ROOT/numbered-problems-base.json"
+  jq '.decisions_open += [
+        {id: "cd-pin", key: "status.cd-pin.default", verb: "needs-decision", source: "status", task: "cd-pin", decision_key: "default", owner: "(main)",
+         title_full: "cd-pin",
+         reason_full: "The v1.47 pin bump hits two problems: (1) the lint stage now needs a new secret; (2) the cache key format changed. How should the pin land? (a, recommended) Land it with the secret added and the cache reset. (b) Hold the pin at v1.46 until upstream fixes it. (c) Land it without the lint stage.",
+         summary: "pin bump problems"}]' \
+    "$TMP_ROOT/numbered-problems-base.json" > "$snap"
+  p=$("$GEN" --snapshot "$snap") || fail "the generator failed"
+  assert_equals "a,b,c" \
+    "$(jq -r '.captains_call[] | select(.key == "status.cd-pin.default") | [.options[].value] | join(",")' <<<"$p")" \
+    "the numbered problems, not the lettered choices, became the card options"
+  assert_equals "a" \
+    "$(jq -r '.captains_call[] | select(.key == "status.cd-pin.default") | .recommend_value // "unset"' <<<"$p")" \
+    "the choice marked recommended is not the card recommendation"
+  pass "lettered choices win over a numbered problem list, and the recommended one is the recommendation"
+}
+
 test_a_task_status_question_becomes_a_card_and_a_wait_a_waiting_row() {
   local snap="$TMP_ROOT/status.json" p
   write_snapshot "$TMP_ROOT/status-base.json"
@@ -2899,6 +2921,7 @@ fm_test_run \
   test_a_lapsed_time_gate_returns_the_hold_to_captains_call \
   test_every_question_card_gets_real_default_choices \
   test_a_task_status_question_becomes_a_card_and_a_wait_a_waiting_row \
+  test_lettered_choices_win_over_a_numbered_problem_list \
   test_a_keyless_blocked_line_naming_a_dependency_waits_instead_of_a_card \
   test_urls_in_a_question_become_card_links \
   test_a_tailnet_review_page_link_and_a_review_card_get_choices \
