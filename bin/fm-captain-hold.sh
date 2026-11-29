@@ -35,7 +35,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
-#   fm-captain-hold.sh covered <task-id>
+#   fm-captain-hold.sh covered <task-id> | --link <target>
 #   fm-captain-hold.sh answered <origin-task-id> <decision-key> --opened-at <epoch>
 #   fm-captain-hold.sh answered-batch <origin-task-id>   (<decision-key>\t<epoch> lines on stdin)
 #   fm-captain-hold.sh settled <task-id>
@@ -269,7 +269,10 @@
 # task is itself an open captain call (`open` exit 0) or an open captain hold
 # names it on its `Captain hold gates:` or `Captain hold origin:` line; 1 means
 # no open hold covers it; 2 means the answer could not be established.
-# It mutates nothing. bin/fm-teardown.sh, bin/fm-branch-report.sh, and
+# `covered --link <target>` asks the same of a link instead of a task: exit 0
+# prints the first open captain hold whose `Captain hold link:` line names
+# exactly <target> (a PR URL, say), so a caller can find a call that already
+# gates that PR. It mutates nothing. bin/fm-teardown.sh, bin/fm-branch-report.sh, and
 # bin/fm-fleet-snapshot.sh ask it before a captain-only next step may leave
 # the record that carries it.
 #
@@ -322,8 +325,11 @@
 # or no longer a captain hold, and with a non-zero exit naming the cause when
 # the question changed or the PR ended in the other terminal state.
 # A `release` policy waits while the home is away, like `answer --release`, and
-# a later settle-pr applies it. Only github.com PRs supported
-# by the contribution observer qualify. settle-pr reads that observer's durable,
+# a later settle-pr applies it. A github.com PR qualifies, and so does a
+# Forgejo pull on a host with exactly one configured tea login; the
+# contribution observer does not yet record Forgejo terminal evidence, so a
+# Forgejo policy is recorded but settles nothing until it does. settle-pr
+# reads that observer's durable,
 # validated terminal evidence, never caller-supplied state or a captain answer.
 # It records forge-closed/forge-released reconciliation evidence before changing
 # the task, and retries interrupted settlement without duplicating the record.
@@ -2211,13 +2217,25 @@ $(body_hold_set_timestamp "$(show_field_value "$1" body)")
 $(resolution_record_count "$(show_field "$1" body)")"
 }
 
+# A PR URL pr-policy accepts: a canonical github.com PR, or a canonical
+# Forgejo pull (https://<host>/<owner>/<repo>/pulls/<n>) on a host this fleet
+# has configured, which is a host with exactly one matching tea login
+# (fm_pr_forgejo_login). The host is never hard-coded.
+pr_policy_url_supported() {  # <url>
+  jq -ne --arg url "$1" '$url | test("^https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$")' >/dev/null \
+    && return 0
+  fm_pr_url_parse "$1" || return 1
+  [ "$FM_PR_PROVIDER" = forgejo ] || return 1
+  fm_pr_forgejo_login "$FM_PR_HOST" >/dev/null
+}
+
 command_pr_policy() {
   local id=${1:-} url=${2:-} event=${3:-} action=${4:-} show dir tmp occurrence fingerprint
   [ "$#" -eq 4 ] || { usage >&2; exit 2; }
   [ -f "$CONFIG/hold-pr-settle" ] || fail 'config/hold-pr-settle is required'
   validate_slug task-id "$id"
-  jq -ne --arg url "$url" '$url | test("^https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$")' >/dev/null \
-    || fail 'pr-policy requires a canonical github.com PR URL'
+  pr_policy_url_supported "$url" \
+    || fail 'pr-policy requires a canonical github.com PR URL or a Forgejo PR URL on a host with a configured tea login'
   case "$event" in merged|closed|terminal) ;; *) fail 'event must be merged, closed, or terminal' ;; esac
   case "$action" in close|release) ;; *) fail 'action must be close or release' ;; esac
   acquire_task_control_lock "$id"
@@ -2864,21 +2882,34 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 }
 
 # Does an open captain hold cover <task-id>? See the header for the contract.
-command_covered() {  # <task-id>
-  local id=${1:-} rc=0 data listing row other body
-  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-  case "$id" in
+command_covered() {  # <task-id> | --link <target>
+  local id=${1:-} rc=0 data listing row other body link=''
+  if [ "$id" = --link ]; then
+    [ "$#" -eq 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }
+    link=$2
+    case "$link" in
+      *[[:space:]]*)
+        printf 'fm-captain-hold: link target must not contain whitespace: %s\n' "$link" >&2
+        exit 2
+        ;;
+    esac
+  else
+    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  fi
+  [ -n "$link" ] || case "$id" in
     ''|*[!A-Za-z0-9._-]*)
       printf 'fm-captain-hold: task id must be a non-empty privacy-safe slug: %s\n' "$id" >&2
       exit 2
       ;;
   esac
-  ( command_open "$id" ) >/dev/null || rc=$?
-  case "$rc" in
-    0) printf '%s\n' "$id"; return 0 ;;
-    1) ;;
-    *) exit 2 ;;
-  esac
+  if [ -z "$link" ]; then
+    ( command_open "$id" ) >/dev/null || rc=$?
+    case "$rc" in
+      0) printf '%s\n' "$id"; return 0 ;;
+      1) ;;
+      *) exit 2 ;;
+    esac
+  fi
   data=$(fm_backlog_data_absolute "$DATA") \
     || { printf 'fm-captain-hold: data directory cannot be resolved: %s\n' "$DATA" >&2; exit 2; }
   if [ "$(fm_tasks_axi_backend_resolve "$(fm_backlog_root "$data" 2>/dev/null)" 2>/dev/null)" = markdown ]; then
@@ -2896,6 +2927,13 @@ command_covered() {  # <task-id>
     [ "${row##*,}" = captain ] || continue
     task_show "$other" || exit 2
     body=$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" body)")
+    if [ -n "$link" ]; then
+      if printf '%s\n' "$body" | sed -n 's/^Captain hold link: \([^ ]*\).*$/\1/p' | grep -Fxq -- "$link"; then
+        printf '%s\n' "$other"
+        return 0
+      fi
+      continue
+    fi
     if [ "$(body_hold_gates "$body")" = "$id" ] || [ "$(body_hold_origin "$body")" = "$id" ]; then
       printf '%s\n' "$other"
       return 0
