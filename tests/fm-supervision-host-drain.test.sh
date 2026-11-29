@@ -81,7 +81,7 @@ test_report_surface_enforces_actor_turn_and_scope() {
 # board as a Broken card with no question, so it must hold nothing. An --ask
 # question becomes the hold's reason and its card passes the board's card
 # check; a repeat reuses that hold, an --ask that is not a question is
-# refused with nothing recorded, and a fleet question gets its own hold.
+# recorded with no card, and a fleet question gets its own hold.
 test_captain_report_holds_only_an_asked_question() {
   local home state out rc show ask payload undecided
   command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
@@ -107,15 +107,18 @@ test_captain_report_holds_only_an_asked_question() {
 
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" \
     --task cd --verdict captain --summary 'PR 1068 needs the captain' \
-    --ask 'Merge PR 1068 now that it is green' 2>&1); rc=$?
-  expect_code 2 "$rc" "an --ask that is not a question must be refused: $out"
-  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" unprocessed | grep -c 'needs the captain')" = 0 ] \
-    || fail "a refused --ask was recorded in the outcome store"
-  assert_not_contains "$(cat "$home/data/backlog.md")" "cd-captain" "a refused --ask minted a captain hold"
+    --ask 'Merge PR 1068 now that it is green' --ask-title 'PR 1068 merge' --ask-free-text 2>&1); rc=$?
+  expect_code 0 "$rc" "an --ask that is not a question must still be recorded: $out"
+  assert_contains "$out" "no board card was made because" "the report did not say why it made no card"
+  assert_contains "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list)" \
+    'needs the captain (no board card: the --ask question does not end in' \
+    "an --ask that is not a question lost its captain outcome"
+  assert_not_contains "$(cat "$home/data/backlog.md")" "cd-captain" "an --ask that is not a question minted a captain hold"
 
   ask='Will you clear review 671 on https://forgejo.example/rob/cd/pulls/1068 so I can merge it?'
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" \
-    --task cd --verdict captain --summary 'PR 1068 waits on review 671' --ask "$ask" 2>&1); rc=$?
+    --task cd --verdict captain --summary 'PR 1068 waits on review 671' --ask "$ask" \
+    --ask-title 'Review 671 on PR 1068' --ask-free-text 2>&1); rc=$?
   expect_code 0 "$rc" "a captain question must be recorded: $out"
   assert_contains "$out" "held for the captain as cd-captain" "the report did not name the captain hold"
   show=$( (cd "$home" && tasks-axi show cd-captain --full) ) \
@@ -140,7 +143,8 @@ test_captain_report_holds_only_an_asked_question() {
   assert_not_contains "$undecided" "cd-captain" "the captain question's card failed the card check: $undecided"
 
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" \
-    --task cd --verdict captain --summary 'PR 1068 still waits on review 671' --ask "$ask" 2>&1); rc=$?
+    --task cd --verdict captain --summary 'PR 1068 still waits on review 671' --ask "$ask" \
+    --ask-title 'Review 671 on PR 1068' --ask-free-text 2>&1); rc=$?
   expect_code 0 "$rc" "a repeat captain question must be recorded: $out"
   assert_not_contains "$out" "held for the captain" "a repeat captain question minted a second hold"
   [ "$(grep -c 'cd-captain' "$home/data/backlog.md")" = 1 ] \
@@ -149,7 +153,8 @@ test_captain_report_holds_only_an_asked_question() {
   printf 'turn=t3\nrows=6\ntasks=\nunscoped=1\nwake=heartbeat\nposture=away\n' > "$state/.supervision-host-turn"
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t3 "$REPORT" \
     --task fleet --verdict captain --summary 'the runner store is full' \
-    --ask 'Which runner cache should I clear to free the store?' 2>&1); rc=$?
+    --ask 'Which runner cache should I clear to free the store?' \
+    --ask-title 'Runner store full' --ask-free-text 2>&1); rc=$?
   expect_code 0 "$rc" "a fleet captain question must be recorded: $out"
   assert_contains "$out" "held for the captain as fleet-captain-" "a fleet captain question left no captain hold"
   pass "only a captain outcome that asks a question holds a captain call, and its card passes the card check"
@@ -178,7 +183,8 @@ test_captain_report_skips_a_call_already_held_in_the_mate_home() {
     > "$state/cd.status"
 
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" \
-    --task cd --verdict captain --summary 'PR 1074 waits on the pipeline-path reviews' --ask "$ask" 2>&1); rc=$?
+    --task cd --verdict captain --summary 'PR 1074 waits on the pipeline-path reviews' --ask "$ask" \
+    --ask-title 'PR 1074 reviews' --ask-free-text 2>&1); rc=$?
   expect_code 0 "$rc" "a question the mate already holds must still be recorded: $out"
   assert_not_contains "$out" "held for the captain" "a call the mate already holds minted a main hold"
   assert_contains "$out" "already held in the cd home as cd-1067-ack" "the report did not name the mate's hold"
@@ -190,11 +196,212 @@ test_captain_report_skips_a_call_already_held_in_the_mate_home() {
   printf 'resolved [key=captain-hold-cd-1067-ack-1]: captain hold cd-1067-ack: answered\n' >> "$state/cd.status"
   out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" \
     --task cd --verdict captain --summary 'PR 1074 waits again' \
-    --ask 'Will you clear review 672 so PR 1074 merges?' 2>&1); rc=$?
+    --ask 'Will you clear review 672 so PR 1074 merges?' \
+    --ask-title 'Review 672 on PR 1074' --ask-free-text 2>&1); rc=$?
   expect_code 0 "$rc" "a new question after the mate's hold resolved must be recorded: $out"
   assert_contains "$out" "held for the captain as cd-captain" \
     "a question the mate no longer holds was not held in this home: $out"
   pass "a captain question the mate already holds in its own home mints no main hold and names the mate's hold"
+}
+
+
+# A home whose backlog can hold captain calls, handling a wake that names
+# <tasks> (or an unscoped heartbeat when <tasks> is empty). Prints the home.
+captain_report_home() {  # <name> <tasks>
+  local home="$TMP_ROOT/$1" unscoped=0 wake="signal: $2.status"
+  [ -n "$2" ] || { unscoped=1; wake=heartbeat; }
+  mkdir -p "$home/state" "$home/data" "$home/config"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  FM_HOME="$home" "$CONTRACT" enter --words 'watch the fleet' >/dev/null 2>&1 \
+    || fail "fixture: could not record the away posture"
+  printf 'turn=t1\nrows=4\ntasks=%s\nunscoped=%s\nwake=%s\nposture=away\n' "$2" "$unscoped" "$wake" \
+    > "$home/state/.supervision-host-turn"
+  printf '%s\n' "$home"
+}
+
+captain_report() {  # <home> <report args...>
+  local home=$1; shift
+  FM_HOME="$home" FM_SUPERVISION_ACTOR=branch FM_BRANCH_REPORT_TURN=t1 "$REPORT" "$@"
+}
+
+board_payload() {  # <home> <out-file>
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" \
+    FM_BEARINGS_BOARD_PR_CHECK=0 FM_BEARINGS_BOARD_MR_CHECK=0 \
+    "$ROOT/bin/fm-bearings-board-payload.sh" > "$2" 2>/dev/null
+}
+
+# The card an --ask makes carries the reporter's subject, answers, and
+# recommendation as given; the script adds no recommendation of its own.
+test_captain_ask_carries_its_title_options_and_recommendation() {
+  local home out rc show payload
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  home=$(captain_report_home ask-shape cd)
+  out=$(captain_report "$home" --task cd --verdict captain --summary 'PR 1068 is green and waits on a merge' \
+    --ask 'Should PR 1068 merge now or wait for the release freeze to end?' \
+    --ask-title 'PR 1068 merge timing' \
+    --ask-option 'merge=Merge it now' --ask-option 'wait=Wait for the freeze to end' \
+    --ask-recommend wait 2>&1); rc=$?
+  expect_code 0 "$rc" "a shaped captain question must be recorded: $out"
+  assert_contains "$out" "held for the captain as cd-captain" "the shaped question left no captain hold"
+  show=$( (cd "$home" && tasks-axi show cd-captain --full) ) || fail "the shaped question left no hold row"
+  assert_contains "$show" "Captain hold option: merge=Merge it now" "the first option did not reach the hold"
+  assert_contains "$show" "Captain hold option: wait=Wait for the freeze to end (recommended)" \
+    "the recommended option did not reach the hold marked as recommended"
+  assert_not_contains "$show" "Merge it now (recommended)" "an option the reporter did not recommend was marked"
+  assert_not_contains "$show" "Captain hold free text" "a question with options declared free text it was not given"
+  payload="$home/payload.json"
+  board_payload "$home" "$payload" || fail "the board payload could not be built"
+  assert_equals "PR 1068 merge timing" "$(jq -r '.captains_call[] | select(.key == "cd-captain") | .title' "$payload")" \
+    "the card's title is not the reporter's subject"
+  assert_equals "wait" "$(jq -r '.captains_call[] | select(.key == "cd-captain") | .recommend_value' "$payload")" \
+    "the card does not recommend the reporter's option"
+  assert_equals "merge,wait" "$(jq -r '[.captains_call[] | select(.key == "cd-captain") | .options[].value] | join(",")' "$payload")" \
+    "the card's options are not the reporter's answers"
+
+  printf 'turn=t1\nrows=5\ntasks=ef\nunscoped=0\nwake=signal: ef.status\nposture=away\n' \
+    > "$home/state/.supervision-host-turn"
+  out=$(captain_report "$home" --task ef --verdict captain --summary 'the ef release needs a name' \
+    --ask 'What should the ef release be called?' --ask-title 'ef release name' --ask-free-text 2>&1); rc=$?
+  expect_code 0 "$rc" "a free-text captain question must be recorded: $out"
+  show=$( (cd "$home" && tasks-axi show ef-captain --full) ) || fail "the free-text question left no hold row"
+  assert_contains "$show" "Captain hold free text: yes" "the free-text question did not declare free text"
+  assert_not_contains "$show" "Captain hold option:" "the script invented an option for a free-text question"
+  assert_not_contains "$show" "(recommended)" "the script recommended an answer the reporter did not give"
+  pass "an --ask card carries the reporter's title, options, and recommendation, and the script picks none"
+}
+
+
+# An --ask whose shape cannot make an answerable card still records the
+# captain outcome for the return brief, but makes no card.
+test_captain_ask_without_a_usable_shape_records_with_no_card() {
+  local home out rc n=0 why args q
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  home=$(captain_report_home ask-unshaped cd)
+  q='Should PR 1068 merge now?'
+  while IFS='|' read -r why args; do
+    n=$((n + 1))
+    out=$(eval "captain_report \"\$home\" --task cd --verdict captain --summary 'unshaped ask $n' --ask \"\$q\" $args" 2>&1); rc=$?
+    expect_code 0 "$rc" "an unshaped --ask ($why) must still be recorded: $out"
+    assert_contains "$out" "no board card was made because $why" "the report did not say why it made no card: $out"
+    assert_contains "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list)" \
+      "unshaped ask $n (no board card: $why)" "an unshaped --ask ($why) lost its captain outcome"
+    assert_not_contains "$out" "held for the captain" "an unshaped --ask ($why) was held for the captain"
+  done <<'CASES'
+the --ask has no --ask-title subject|--ask-free-text
+the --ask has neither an --ask-option nor --ask-free-text|--ask-title 'PR 1068 merge'
+the --ask options have no --ask-recommend|--ask-title 'PR 1068 merge' --ask-option merge --ask-option wait
+the --ask-recommend hold names no --ask-option|--ask-title 'PR 1068 merge' --ask-option merge --ask-option wait --ask-recommend hold
+the --ask-recommend merge has no --ask-option to name|--ask-title 'PR 1068 merge' --ask-free-text --ask-recommend merge
+an informational outcome asks the captain nothing|--ask-title 'PR 1068 merge' --ask-free-text --inform true
+an --ask-merge question must link exactly one PR|--ask-title 'PR 1068 merge' --ask-free-text --ask-merge
+CASES
+  out=$(captain_report "$home" --task cd --verdict captain --summary 'two PRs' --ask-title 'PRs 1 and 2' --ask-free-text --ask-merge \
+    --ask 'Merge https://github.com/o/r/pull/1 and https://github.com/o/r/pull/2?' 2>&1); rc=$?
+  expect_code 0 "$rc" "a merge ask about two PRs must still be recorded: $out"
+  assert_contains "$out" "no board card was made because an --ask-merge question must link exactly one PR" \
+    "a merge ask about two PRs made a card: $out"
+  [ -z "$(find "$home/data" -name hold-pr-policy.json)" ] || fail "a merge ask about two PRs registered a merge policy"
+  assert_not_contains "$(cat "$home/data/backlog.md")" "cd-captain" \
+    "an unshaped --ask minted a captain hold: $(cat "$home/data/backlog.md")"
+
+  out=$(captain_report "$home" --task cd --verdict routine --summary 'routine ask' --ask "$q" \
+    --ask-title 'PR 1068 merge' --ask-free-text 2>&1); rc=$?
+  expect_code 2 "$rc" "a routine outcome with --ask must be refused: $out"
+  out=$(captain_report "$home" --task cd --verdict captain --summary 'title only' --ask-title 'PR 1068 merge' 2>&1); rc=$?
+  expect_code 2 "$rc" "an --ask-title without --ask must be refused: $out"
+  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list | grep -c 'routine ask\|title only')" = 0 ] \
+    || fail "a refused report was recorded"
+  pass "an --ask that cannot make an answerable card records the captain outcome with no card"
+}
+
+
+# A fleet ask about a secondmate's work must not mint a second card when the
+# secondmate's own home already holds that call, whether it names the task
+# (--ask-task) or links the same PR.
+test_fleet_captain_ask_skips_a_call_held_in_a_secondmate_home() {
+  local home mate mate_abs out rc pr show
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  home=$(captain_report_home fleet-ask-mate '')
+  mate="$TMP_ROOT/fleet-ask-mate-pdm"
+  mkdir -p "$mate/state" "$mate/data" "$mate/config"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  mate_abs=$(cd "$mate" && pwd -P)
+  printf -- '- pdm - pdm work (home: %s; scope: pdm work; projects: pdm; added 2026-07-09)\n' "$mate_abs" \
+    > "$home/data/secondmates.md"
+  pr='https://forgejo.example/rob/pdm/pulls/201'
+  FM_HOME="$mate" "$ROOT/bin/fm-captain-hold.sh" hold pdm-201-proton-sdk-captain --origin pdm-201 \
+    --title 'Proton SDK pin' --reason "Should $pr pin the Proton SDK to 9?" --free-text --link "$pr" >/dev/null 2>&1 \
+    || fail "fixture: the secondmate home could not hold its call"
+
+  out=$(FM_HOME="$mate" "$ROOT/bin/fm-captain-hold.sh" covered --link "$pr" 2>&1); rc=$?
+  expect_code 0 "$rc" "a held call linking the PR must cover it: $out"
+  assert_equals pdm-201-proton-sdk-captain "$out" "the PR is covered by the wrong hold"
+  out=$(FM_HOME="$mate" "$ROOT/bin/fm-captain-hold.sh" covered --link 'https://forgejo.example/rob/pdm/pulls/20' 2>&1); rc=$?
+  expect_code 1 "$rc" "a held call must not cover a PR it does not link: $out"
+
+  out=$(captain_report "$home" --task fleet --verdict captain --summary 'pdm-201 waits on the Proton SDK pin' \
+    --ask 'Should pdm-201 pin the Proton SDK to 9?' --ask-title 'Proton SDK pin' --ask-free-text --ask-task pdm-201 2>&1); rc=$?
+  expect_code 0 "$rc" "a fleet ask the secondmate already holds must still be recorded: $out"
+  assert_not_contains "$out" "held for the captain" "a fleet ask the secondmate holds minted a main card"
+  assert_contains "$out" "already held in the pdm home as pdm-201-proton-sdk-captain" \
+    "the report did not name the secondmate's hold: $out"
+  assert_contains "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list)" \
+    "(held in the pdm home as pdm-201-proton-sdk-captain)" "the stored outcome does not say where the call is held"
+
+  out=$(captain_report "$home" --task fleet --verdict captain --summary 'the SDK pin still waits' \
+    --ask "Will you decide the Proton SDK pin on $pr?" --ask-title 'Proton SDK pin' --ask-free-text 2>&1); rc=$?
+  expect_code 0 "$rc" "a fleet ask linking the held PR must still be recorded: $out"
+  assert_contains "$out" "already held in the pdm home as pdm-201-proton-sdk-captain" \
+    "a fleet ask linking the PR the secondmate holds was not matched: $out"
+  assert_not_contains "$(cat "$home/data/backlog.md")" "fleet-captain-" \
+    "a call the secondmate holds minted a main card: $(cat "$home/data/backlog.md")"
+
+  out=$(captain_report "$home" --task fleet --verdict captain --summary 'pdm-202 needs a name' \
+    --ask 'What should pdm-202 be called?' --ask-title 'pdm-202 name' --ask-free-text --ask-task pdm-202 2>&1); rc=$?
+  expect_code 0 "$rc" "a fleet ask about other work must be recorded: $out"
+  assert_contains "$out" "held for the captain as fleet-captain-" "a fleet ask nobody holds made no card: $out"
+  show=$( (cd "$home" && tasks-axi show "$(sed -n 's/^held for the captain as \([^,]*\),.*/\1/p' <<<"$out")" --full) ) \
+    || fail "the fleet card has no hold row"
+  assert_contains "$show" "Captain hold origin: pdm-202" "the fleet card is not linked to the work it asks about"
+  pass "a fleet ask whose call a secondmate home already holds makes no second card"
+}
+
+
+# A merge question about one PR registers a merge-only close policy on its new
+# hold, so the merge settles it; nothing else does.
+test_captain_merge_ask_registers_a_merged_close_policy() {
+  local home out rc pr policy
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  home=$(captain_report_home ask-merge cd)
+  pr='https://github.com/o/r/pull/1068'
+  out=$(captain_report "$home" --task cd --verdict captain --summary 'PR 1068 is green' \
+    --ask "Should I merge $pr?" --ask-title 'PR 1068 merge' --ask-free-text --ask-merge 2>&1); rc=$?
+  expect_code 0 "$rc" "a merge ask without the settlement flag must be recorded: $out"
+  assert_contains "$out" "no merge policy was registered on cd-captain because config/hold-pr-settle is absent" \
+    "the report did not say the merge will not settle the call: $out"
+  [ ! -e "$home/data/cd-captain/hold-pr-policy.json" ] || fail "a merge policy was registered without the settlement flag"
+
+  touch "$home/config/hold-pr-settle"
+  printf 'turn=t1\nrows=5\ntasks=ef gh\nunscoped=0\nwake=signal: ef.status\nposture=away\n' \
+    > "$home/state/.supervision-host-turn"
+  out=$(captain_report "$home" --task ef --verdict captain --summary 'PR 1069 is green' \
+    --ask 'Should I merge https://github.com/o/r/pull/1069?' --ask-title 'PR 1069 merge' --ask-free-text --ask-merge 2>&1); rc=$?
+  expect_code 0 "$rc" "a merge ask must be recorded: $out"
+  assert_contains "$out" "the merge of https://github.com/o/r/pull/1069 settles ef-captain" "the report did not name the policy: $out"
+  policy="$home/data/ef-captain/hold-pr-policy.json"
+  [ -f "$policy" ] || fail "a merge ask registered no policy"
+  assert_equals 'https://github.com/o/r/pull/1069 merged close' "$(jq -r '"\(.url) \(.on) \(.action)"' "$policy")" \
+    "the policy settles on something other than the merge of the asked PR"
+
+  out=$(captain_report "$home" --task gh --verdict captain --summary 'PR 1070 needs a review call' \
+    --ask 'Will you clear review 9 on https://github.com/o/r/pull/1070 before it merges?' \
+    --ask-title 'PR 1070 review' --ask-free-text 2>&1); rc=$?
+  expect_code 0 "$rc" "a question that only links a PR must be recorded: $out"
+  assert_contains "$out" "held for the captain as gh-captain" "the linked question made no card: $out"
+  [ ! -e "$home/data/gh-captain/hold-pr-policy.json" ] || fail "a question that only links a PR registered a merge policy"
+  pass "a merge ask registers a merge-only close policy, and a linked question registers none"
 }
 
 
@@ -718,6 +925,10 @@ fm_test_run \
   test_report_surface_enforces_actor_turn_and_scope \
   test_captain_report_holds_only_an_asked_question \
   test_captain_report_skips_a_call_already_held_in_the_mate_home \
+  test_captain_ask_carries_its_title_options_and_recommendation \
+  test_captain_ask_without_a_usable_shape_records_with_no_card \
+  test_fleet_captain_ask_skips_a_call_held_in_a_secondmate_home \
+  test_captain_merge_ask_registers_a_merged_close_policy \
   test_report_after_the_return_is_queued_for_main \
   test_dispatch_entry_scopes_rows_and_renders_the_away_tail \
   test_branch_outcomes_only_on_a_host_home_off_pi \
