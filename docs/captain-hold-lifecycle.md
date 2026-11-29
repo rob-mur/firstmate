@@ -238,10 +238,12 @@ Teardown asks the read-only `covered` subcommand:
 `--force` does not lift this refusal either, for the same reason as above.
 
 `bin/fm-branch-report.sh --verdict captain --ask '<question?>'` applies the same rule at report time, for an outcome that needs the captain's decision or a step only the captain can take.
-Unless a hold already covers the task, it holds `<task>-captain` (or `fleet-captain-<epoch>` for a fleet report) with the question as its reason, a free-text answer, and the question's https URLs as its links, so the question shows on the board as a card ready to answer.
-An `--ask` that does not end in `?` is refused, and a captain outcome without `--ask` holds nothing, because a statement makes a card with no question to answer.
-It also holds nothing when the task's secondmate already holds the call in its own home, shown by an open `captain-hold-<id>-<n>` decision on the task's parent-channel status file.
-The stored outcome then names that hold as `(held in the <task> home as <ids>)`, so the call keeps one card and one answer path.
+Unless a hold already covers the call, it holds `<task>-captain` (or `fleet-captain-<epoch>` for a fleet report) with the question as its reason, the reporter's subject title, options, and recommendation, any declared free-text answer, and the question's https URLs as its links, so the question shows on the board as a card ready to answer.
+The script never picks or pre-answers an option.
+An `--ask` with no usable card shape - no `?`, no title, neither options nor free text, or a recommendation that names no given option - still records the outcome for the return brief but makes no card, and a captain outcome without `--ask` holds nothing, because a statement makes a card with no question to answer.
+It also holds nothing when any home already holds the call: this home or a local secondmate home has an open captain hold for the task, the task the ask names, or a PR the question links, or the task's secondmate publishes an open `captain-hold-<id>-<n>` decision on its parent-channel status file.
+The stored outcome then names a hold kept in another home as `(held in the <mate> home as <ids>)`, so the call keeps one card and one answer path.
+A merge question about one linked PR also registers a `merged close` [PR settlement](#pr-settlement) policy on the new hold when the home enables it.
 
 ## Answer-time resolution
 
