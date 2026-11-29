@@ -262,7 +262,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-captain-calls.XXXXXX") || exit 1
 trap 'rm -rf -- "$WORK"' EXIT
 
 mate_rows_one() {  # <id> <remote> [<kind: secondmate|crew>]
-  local id=$1 remote=$2 kind=${3:-secondmate} f open line key verb note opened answered rest keyed corr
+  local id=$1 remote=$2 kind=${3:-secondmate} f open line key verb note opened answered rest keyed corr openers rec
   f="$STATE/$id.status"
   if ! { [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ]; }; then
     printf '%s\t%s\tmissing\t\t\t\t\t\t\n' "$id" "$remote"
@@ -271,6 +271,11 @@ mate_rows_one() {  # <id> <remote> [<kind: secondmate|crew>]
   printf '%s\t%s\tread\t\t\t\t\t\t\n' "$id" "$remote"
   open=$(status_open_decisions "$f" "$kind" | awk -F'\t' '$2 == "needs-decision"')
   [ -n "$open" ] || return 0
+  # Each open key's opener (time, stated key, reply token) from ONE read of the
+  # log: a long log with several open keys would otherwise be re-read three
+  # times per key.
+  # shellcheck disable=SC2046  # the keys are slugs, one word each.
+  openers=$(status_decision_openers "$f" $(printf '%s\n' "$open" | cut -f1) 2>/dev/null) || openers=''
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     answered=${line%%"$TAB"*}
@@ -280,10 +285,15 @@ mate_rows_one() {  # <id> <remote> [<kind: secondmate|crew>]
     verb=${rest%%"$TAB"*}
     note=${rest#*"$TAB"}
     [ "$verb" = needs-decision ] || continue
-    opened=$(status_decision_opened_epoch "$f" "$key" 2>/dev/null) || opened=''
+    rec=''
+    case $'\n'"$openers" in
+      *$'\n'"$key$TAB"*) rec=$'\n'"$openers"; rec=${rec#*$'\n'"$key$TAB"}; rec=${rec%%$'\n'*} ;;
+    esac
+    opened=${rec%%"$TAB"*}
+    rest=${rec#*"$TAB"}
     keyed=1
-    [ "$key" != default ] || status_decision_opened_keyed "$f" default || keyed=0
-    corr=$(status_decision_opened_corr "$f" "$key" 2>/dev/null) || corr=''
+    [ "$key" != default ] || [ "${rest%%"$TAB"*}" = 1 ] || keyed=0
+    corr=${rest#*"$TAB"}
     printf '%s\t%s\tcall\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$remote" "$answered" "$key" "$opened" "$keyed" "$corr" "$note"
   done <<EOF
 $(printf '%s\n' "$open" | status_open_decisions_tag_answered "$id" "$f")
