@@ -127,8 +127,24 @@
 # for a card another builder judged (below), at <state>/board-cards-to-fix
 # (removed when empty), which bin/fm-wake-drain.sh presents to main as CARDS
 # TO FIX so the owner re-posts the card as a clean keyed decision.
+# Each held-back row also carries `version`, a hash of the card's title,
+# question, options and links with its problem, and `owner_home`, the
+# `<home>/` prefix of its `context.task` when that is not main, so
+# bin/fm-board-refresh.sh tells the owning secondmate home of its held-back
+# card once per version; a main-owned row carries no owner_home and is not sent.
 # `cards_to_fix`, `cards_to_fix_note`, and a card's `problem` are the build's
 # own: authored ones are cleared.
+#
+# CARDS WITH NO RECOMMENDATION. After the duplicate marking below, build lists
+# each Captain's Call card bin/fm-bearings-card-check-lib.sh's
+# fm_bearings_unrecommended_cards names (a decision card offering two or more
+# options with no `recommend_value`) in the payload's unrendered
+# `cards_flagged` list, as the same row a held-back card gets, unless that key
+# is already in `cards_to_fix`. The card stays in `captains_call`, so the fault
+# alone never holds it back and it never reaches `cards_to_fix` or
+# board-cards-to-fix; bin/fm-board-refresh.sh sends the row to its owning
+# secondmate home once per version. Build never picks a recommendation, and an
+# authored `cards_flagged` is cleared.
 #
 # BROKEN VERDICTS FROM BEARINGS. The bearings board, a separate project with
 # card rules of its own, publishes the cards it files under Broken at
@@ -569,17 +585,41 @@ undecided_cards() {  # <data.json>
   return "$rc"
 }
 
+# The jq definitions every build-made `cards_to_fix` row shares:
+# owner_home is the `<home>/` prefix of the card's `context.task` (none when
+# the task has no prefix or the prefix is `main`, so a main-owned row stays
+# unsent), and fault_version(problem) hashes the card's title, question,
+# options and links together with the fault, so a re-held card whose text or
+# fault changed carries a new version and its owner hears of it once more.
+# shellcheck disable=SC2016  # jq program text.
+CARD_FAULT_JQ='
+  def owner_home:
+    (.context.task // "") | tostring
+    | if test("^[A-Za-z0-9][A-Za-z0-9._-]*/.") then split("/")[0] else null end
+    | if . == "main" then null else . end;
+  def fault_hash($m; $p): reduce explode[] as $c (0; (. * $m + $c) % $p);
+  def fault_version($problem):
+    ([.title, .question, .decide, .options, .links, .pr_url, $problem] | tojson) as $s
+    | "\($s | fault_hash(31; 2147483647))-\($s | fault_hash(131; 1000000007))";
+  def fault_row($problem):
+    {key, task: (.context.task // .key), title, problem: $problem}
+    + (owner_home as $h | if $h == null then {} else {owner_home: $h} end)
+    + {version: fault_version($problem)};
+'
+
 # Move each undecided card out of Captain's Call into `cards_to_fix` as
-# {key, task, title, problem}, its `problem` the card's problem text and
-# its task the card's owning task, and leave `cards_to_fix` out when none was.
+# {key, task, title, problem, owner_home?, version}, its `problem` the card's
+# problem text, its task the card's owning task, and owner_home and version as
+# CARD_FAULT_JQ defines them, so bin/fm-board-refresh.sh tells a mate home of
+# its held-back card once per version. Leave `cards_to_fix` out when none was.
 # Any other `problem` and any authored `cards_to_fix` are cleared: both are the
 # build's own, never authored.
 hold_back_undecided() {  # <undecided-lines>  (payload on stdin)
-  jq -c --arg lines "$1" '
+  jq -c --arg lines "$1" "$CARD_FAULT_JQ"'
     ( [ $lines | split("\n")[] | select(length > 0) | index(": ") as $i
         | {key: .[:$i], value: .[($i + 2):]} ] | from_entries ) as $why
     | .cards_to_fix = [ .captains_call[] | select($why[.key] != null)
-        | {key, task: (.context.task // .key), title, problem: $why[.key]} ]
+        | fault_row($why[.key]) ]
     | .captains_call |= map(select($why[.key] == null) | del(.problem))
     | if .cards_to_fix == [] then del(.cards_to_fix) else . end'
 }
@@ -680,6 +720,21 @@ mark_duplicate_cards() {  # (payload on stdin)
             | {key, task: (.context.task // .key), title, problem: "duplicate of \($call[.key]): answer there"} ] )
     | .captains_call |= map(select($call[.key] == null and ($echo["call\t" + .key] | not)))
     | if .cards_to_fix == [] then del(.cards_to_fix) else . end'
+}
+
+# Set `cards_flagged` to a row {key, task, title, problem, owner_home?, version}
+# for each Captain's Call card <lines> (fm_bearings_unrecommended_cards output)
+# names that is still in `captains_call` and not in `cards_to_fix`, leaving the
+# card itself in `captains_call`, and leave `cards_flagged` out when none was
+# (see CARDS WITH NO RECOMMENDATION in the header). An authored one is cleared.
+flag_unrecommended_cards() {  # <unrecommended-lines>  (payload on stdin)
+  jq -c --arg lines "$1" "$CARD_FAULT_JQ"'
+    ( [ $lines | split("\n")[] | select(length > 0) | index(": ") as $i
+        | {key: .[:$i], value: .[($i + 2):]} ] | from_entries ) as $why
+    | [.cards_to_fix[]?.key] as $own
+    | .cards_flagged = [ .captains_call[]? | select($why[.key] != null and (.key as $k | $own | index($k) | not))
+          | fault_row($why[.key]) ]
+    | if .cards_flagged == [] then del(.cards_flagged) else . end'
 }
 
 # Publish the held-back cards as `<task>\t<key>\t<problem>[\t<home>]` lines at
@@ -1013,7 +1068,7 @@ await_source_owner() {  # <source-id>
 }
 
 command_build() {
-  local data board board_data board_app board_stamp json tmp extracted effective pages code stamp stage undecided verdicts note errors more reopen=1
+  local data board board_data board_app board_stamp json tmp extracted effective pages code stamp stage undecided unrecommended verdicts note errors more reopen=1
   if [ "${1-}" = --no-reopen ]; then reopen=0; shift; fi
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   data=$1
@@ -1070,6 +1125,11 @@ command_build() {
   fi
   if ! json=$(mark_duplicate_cards < "$effective") || ! printf '%s\n' "$json" > "$effective"; then
     rm -f -- "$effective"; rm -rf -- "$stage"; fail "cannot mark the duplicate cards: $data"
+  fi
+  unrecommended=$(fm_bearings_unrecommended_cards "$effective") \
+    || { rm -f -- "$effective"; rm -rf -- "$stage"; fail "cannot check the Captain's Call recommendations: $data"; }
+  if ! json=$(flag_unrecommended_cards "$unrecommended" < "$effective") || ! printf '%s\n' "$json" > "$effective"; then
+    rm -f -- "$effective"; rm -rf -- "$stage"; fail "cannot flag the cards with no recommendation: $data"
   fi
   # Only a card that links a Lavish page needs the server's session listing.
   sessions='{}'

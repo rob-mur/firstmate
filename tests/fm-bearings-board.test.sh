@@ -399,7 +399,8 @@ test_build_injects_binds_then_arms() {
   assert_present "$board" "build reported success without a board"
 
   # Round-trip: apart from the reconcile choice the build adds to every
-  # decision card, the empty list of pages shown in place, the stamp of the
+  # decision card, the empty list of pages shown in place, the list of cards
+  # flagged as recommending none, the stamp of the
   # board code that built it, and the stamp of the data itself (which the
   # stamp file beside the board names too), the payload extracted from the
   # built page is the same JSON
@@ -410,6 +411,7 @@ test_build_injects_binds_then_arms() {
   jq -S '.captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]
       | if .pages == [] then del(.pages) else . end
+      | del(.cards_flagged)
       | if (.board_code | type) == "string" and .board_code != "" then del(.board_code) else . end
       | if (.data_stamp | type) == "string" and .data_stamp != "" then del(.data_stamp) else . end' \
     "$home/extracted.json" > "$home/stripped.json"
@@ -1408,6 +1410,29 @@ test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest() {
     || fail "an authored flag on a card that states its decision reached the board"
   assert_absent "$home/state/board-cards-to-fix" "a board with no card to fix left a cards-to-fix record"
   pass "build holds back a Captain's Call card with no explicit question or no way to answer it, naming it, and builds every other card"
+}
+
+# A decision card offering two or more options with no recommended one is
+# named "no recommendation"; a recommended, one-option, done/not-done, merge,
+# raised-status or off-board card is not, and the injected reconcile choice
+# never counts as an option.
+test_the_check_names_a_decision_card_with_no_recommendation() {
+  local home data out
+  home=$(make_home unrecommended-check)
+  data="$home/cards.json"
+  jq -n '{captains_call: [
+      {key: "two", type: "decision", options: [{value: "a", label: "A"}, {value: "b", label: "B"}, {value: "reconcile", label: "R"}]},
+      {key: "picked", type: "decision", recommend_value: "a", options: [{value: "a", label: "A"}, {value: "b", label: "B"}]},
+      {key: "one", type: "decision", options: [{value: "a", label: "A"}, {value: "reconcile", label: "R"}]},
+      {key: "act", type: "decision", options: [{value: "done", label: "Done"}, {value: "not-done", label: "Not done"}]},
+      {key: "ship", type: "merge", options: [{value: "merge", label: "Merge"}, {value: "close", label: "Close"}]},
+      {key: "raised", type: "decision", from_status: true, options: [{value: "a", label: "A"}, {value: "b", label: "B"}]},
+      {key: "away", type: "decision", off_board: {}, options: [{value: "a", label: "A"}, {value: "b", label: "B"}]}]}' > "$data"
+  out=$(bash -c '. "$1/bin/fm-bearings-card-check-lib.sh"; fm_bearings_unrecommended_cards "$2"' _ "$ROOT" "$data") \
+    || fail "the check failed: $out"
+  assert_equals "1" "$(printf '%s\n' "$out" | grep -c .)" "the check did not name exactly one card: $out"
+  assert_contains "$out" "two: no recommendation (the card offers 2 options" "the check did not name the unrecommended card: $out"
+  pass "the check names a decision card with two or more options and no recommendation, and only that card"
 }
 
 # The bearings board files a card it judges Broken in state/board-broken.json
@@ -2445,6 +2470,7 @@ test_a_linked_page_token_leaves_the_card_text
 test_a_page_its_task_status_names_links_the_hold_card
 test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
+test_the_check_names_a_decision_card_with_no_recommendation
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
 test_build_marks_a_second_card_for_one_decision_as_a_duplicate
