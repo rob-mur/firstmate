@@ -1698,6 +1698,54 @@ test_build_reads_a_question_anywhere_in_the_reason() {
   pass "the board reads a question anywhere in the reason and still holds back a reason that asks nothing"
 }
 
+# A captain outcome held with no subject of its own (bin/fm-branch-report.sh
+# --ask) is titled only "Captain call from <home>". A card whose heading is
+# that default names no decision even when its body asks, so it goes to
+# cards_to_fix asking for a question heading, a page-backed card included,
+# while a card whose question leads, or whose title names its subject, builds.
+test_build_flags_a_card_headed_only_by_the_default_captain_call_title() {
+  local home data out
+  home=$(make_home default-heading)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"bearings-board-captain","type":"decision","repo":null,
+    "title":"Captain call from bearings-board",
+    "about":"PR 13 waits for the first cd-pipeline-token secret version. Will you set it?",
+    "context":{"task":"bearings-board-captain","reason":"PR 13 waits for the first cd-pipeline-token secret version. Will you set it?"},
+    "options":[],"allow_freeform":true,"free_text":true,"no_link":true}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  expect_flagged_build "$home" "$data" bearings-board-captain "question heading" \
+    "a card headed only by the default captain call title"
+
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"immich-dispatcher-deploy-captain","type":"decision","repo":null,
+    "title":"Captain call from immich-dispatcher-deploy",
+    "options":[],"allow_freeform":false,"free_text":true,
+    "links":[{"url":"http://dev-1.tailf848b0.ts.net:4387/deploy/","label":"Deploy page"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  expect_flagged_build "$home" "$data" immich-dispatcher-deploy-captain "question heading" \
+    "a page-backed card headed only by the default captain call title"
+
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"bearings-board-captain","type":"decision","repo":null,
+    "title":"Captain call from bearings-board","question":"Will you set the cd-pipeline-token secret?",
+    "about":"PR 13 waits for the first cd-pipeline-token secret version.",
+    "options":[],"allow_freeform":true,"free_text":true,"no_link":true},
+    {"key":"deploy-page-call","type":"decision","repo":null,
+    "title":"Immich dispatcher deploy window",
+    "options":[],"allow_freeform":false,"free_text":true,
+    "links":[{"url":"http://dev-1.tailf848b0.ts.net:4387/deploy/","label":"Deploy page"}]},
+    {"key":"token-secret-call","type":"decision","repo":null,
+    "title":"cd-pipeline-token secret for PR 13",
+    "about":"PR 13 waits for the first cd-pipeline-token secret version. Will you set it?",
+    "context":{"task":"token-secret-call","reason":"PR 13 waits for the first cd-pipeline-token secret version. Will you set it?"},
+    "options":[],"allow_freeform":true,"free_text":true,"no_link":true}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  out=$(run_board "$home" build "$data" 2>&1) || fail "cards with a question or subject heading did not build: $out"
+  assert_not_contains "$out" "undecided-card" "a card with a question or subject heading was held back: $out"
+  pass "the board holds back a card headed only by the default captain call title, not one whose heading names its decision"
+}
+
 # The cd-636 card packed its four calls into one heading question: it is held
 # back. The same calls as options under one heading question build, and so
 # does a reason that lists numbered calls in its body under that question.
@@ -2344,6 +2392,7 @@ test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
 test_build_marks_a_second_card_for_one_decision_as_a_duplicate
 test_build_reads_a_question_anywhere_in_the_reason
+test_build_flags_a_card_headed_only_by_the_default_captain_call_title
 test_build_flags_a_heading_that_packs_several_calls
 test_build_flags_a_cut_heading_and_a_dangling_background
 test_build_accepts_explicit_decisions_and_in_person_actions
