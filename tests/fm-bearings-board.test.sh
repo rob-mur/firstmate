@@ -1467,7 +1467,8 @@ test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix() {
 # in Captain Call and again in Broken as cd.captain-hold-cd-110x-design-1, two
 # live cards for one decision. Cards are keyed by (home, decision id); the
 # held-task card is kept, otherwise the first, and every other card for that
-# decision is filed in Broken as a duplicate to answer at the kept one.
+# decision is filed in Broken as a duplicate to answer at the kept one, except
+# the hold's own captain-hold echo, which folds into the held card silently.
 test_build_marks_a_second_card_for_one_decision_as_a_duplicate() {
   local home data
   home=$(make_home duplicate-cards)
@@ -1495,7 +1496,7 @@ test_build_marks_a_second_card_for_one_decision_as_a_duplicate() {
     ([.captains_call[] | select(.key == "cd-1099-design")] | length) == 1
     and ([.captains_call[] | select(.key == "status.cd.cd-1099-design.default")] | length) == 0
     and fix("status.cd.cd-1099-design.default") == ["duplicate of cd-1099-design: answer there"]
-    and fix("cd.captain-hold-cd-1099-design-1") == ["duplicate of cd-1099-design: answer there"]
+    and fix("cd.captain-hold-cd-1099-design-1") == []
     and fix("pdm.captain-hold-cd-1099-design-1") == ["another home"]
     and fix("cd.captain-hold-z-1") == ["first z"]
     and fix("cd.captain-hold-z-2") == ["duplicate of cd.captain-hold-z-1: answer there"]
@@ -1504,6 +1505,62 @@ test_build_marks_a_second_card_for_one_decision_as_a_duplicate() {
   grep -qxF $'cd-1099-design\tstatus.cd.cd-1099-design.default\tduplicate of cd-1099-design: answer there' "$home/state/board-cards-to-fix" \
     || fail "the cards-to-fix record does not carry the duplicate status card: $(cat "$home/state/board-cards-to-fix")"
   pass "build keeps the held card for a decision and files every other card for it as a duplicate"
+}
+
+# The real case: a second mate held cd-1127-token-secret, cd-1067-commit-scan-captain
+# and cd-1125-schedule-off-captain with bin/fm-captain-hold.sh hold, and each
+# hold's own parent-channel line (cd.captain-hold-<task>-1) was filed under
+# CARDS TO FIX as "duplicate of <task>: answer there", sending the mate into
+# re-post loops. That line is the hold's echo, the same call, so it folds into
+# the held card silently, as a verdict or as a status card. A different
+# decision line repeating a held call is still a duplicate to fix.
+test_build_folds_a_held_tasks_own_hold_echo_into_its_card() {
+  local home data t
+  home=$(make_home hold-echo)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  for t in cd-1127-token-secret cd-1067-commit-scan-captain cd-1125-schedule-off-captain; do
+    jq --arg t "$t" '.captains_call += [
+      {"key":$t,"type":"decision","repo":"cd","title":"Pick for \($t)?",
+       "question":"Go with A for \($t)?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+       "links":[{"url":"https://example.org/\($t)","label":"Context"}],
+       "context":{"task":"cd/\($t)"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  done
+  jq '.captains_call += [
+    {"key":"status.cd.cd-1125-schedule-off-captain.captain-hold-cd-1125-schedule-off-captain-1","type":"decision",
+     "repo":"cd","title":"Pick for cd-1125-schedule-off-captain?","question":"Go with A?",
+     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "links":[{"url":"https://example.org/cd-1125","label":"Context"}],"from_status":true,
+     "context":{"task":"cd-1125-schedule-off-captain"}},
+    {"key":"status.cd.cd-1127-token-secret.default","type":"decision","repo":"cd",
+     "title":"Pick for cd-1127-token-secret?","question":"Go with A?",
+     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "links":[{"url":"https://example.org/cd-1127","label":"Context"}],"from_status":true,
+     "context":{"task":"cd-1127-token-secret"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  jq -n --arg at "$(date -u +%FT%TZ)" '{as_of: $at, cards: [
+      {key: "cd.captain-hold-cd-1127-token-secret-1", reason: "hold echo", owner_home_id: "cd", version: "e1"},
+      {key: "cd.captain-hold-cd-1067-commit-scan-captain-1", reason: "hold echo", owner_home_id: "cd", version: "e2"},
+      {key: "cd.captain-hold-cd-1125-schedule-off-captain-1", reason: "hold echo", owner_home_id: "cd", version: "e3"}]}' \
+    > "$home/state/board-broken.json"
+  run_board "$home" build "$data" >/dev/null 2>&1 || fail "a build with held-task hold echoes failed"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    def fix($k): [.cards_to_fix // [] | .[] | select(.key == $k) | .problem];
+    def call($k): [.captains_call[] | select(.key == $k)] | length;
+    call("cd-1127-token-secret") == 1 and call("cd-1067-commit-scan-captain") == 1
+    and call("cd-1125-schedule-off-captain") == 1
+    and call("status.cd.cd-1125-schedule-off-captain.captain-hold-cd-1125-schedule-off-captain-1") == 0
+    and fix("cd.captain-hold-cd-1127-token-secret-1") == []
+    and fix("cd.captain-hold-cd-1067-commit-scan-captain-1") == []
+    and fix("cd.captain-hold-cd-1125-schedule-off-captain-1") == []
+    and fix("status.cd.cd-1125-schedule-off-captain.captain-hold-cd-1125-schedule-off-captain-1") == []
+    and call("status.cd.cd-1127-token-secret.default") == 0
+    and fix("status.cd.cd-1127-token-secret.default") == ["duplicate of cd-1127-token-secret: answer there"]' >/dev/null \
+    || fail "the hold echoes were not folded into their held cards: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: [.cards_to_fix // [] | .[] | {key, problem}]}')"
+  assert_not_contains "$(cat "$home/state/board-cards-to-fix" 2>/dev/null)" "captain-hold-" \
+    "the cards-to-fix record lists a hold echo"
+  grep -qxF $'cd-1127-token-secret\tstatus.cd.cd-1127-token-secret.default\tduplicate of cd-1127-token-secret: answer there' "$home/state/board-cards-to-fix" \
+    || fail "the cards-to-fix record does not carry the genuine duplicate: $(cat "$home/state/board-cards-to-fix" 2>/dev/null)"
+  pass "build folds a held task's own hold echo into its card and still files a genuine duplicate"
 }
 
 # A bearings verdict for a main-home captain call that is no longer open - done
@@ -2391,6 +2448,7 @@ test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
 test_build_marks_a_second_card_for_one_decision_as_a_duplicate
+test_build_folds_a_held_tasks_own_hold_echo_into_its_card
 test_build_reads_a_question_anywhere_in_the_reason
 test_build_flags_a_card_headed_only_by_the_default_captain_call_title
 test_build_flags_a_heading_that_packs_several_calls

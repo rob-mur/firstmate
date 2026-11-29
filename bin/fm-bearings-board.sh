@@ -163,7 +163,11 @@
 # (`captains_call`, then the build's own held-back cards, then the verdicts in
 # file order; cards carry no time, so this stands for the oldest), and files
 # each other one in `cards_to_fix` with problem "duplicate of <kept key>:
-# answer there", taking it out of `captains_call`.
+# answer there", taking it out of `captains_call`. The one exception is a
+# held task's own echo: when the kept card is the held-task card, a card keyed
+# by that home's `captain-hold-<task>-N` (the parent-channel line
+# bin/fm-captain-hold.sh publishes for the hold, as a verdict or status key)
+# is that same call, so build drops it silently instead of filing it.
 #
 # The validator's reservation scope must equal the adapter's reconcile
 # classification scope, which is all card types because the captured payload
@@ -648,11 +652,12 @@ mark_duplicate_cards() {  # (payload on stdin)
           else ($r | index("." + $task + ".")) as $i
             | if $i == null then null else {home: $r[:$i], dk: $r[($i + ($task | length) + 2):]} end end )
       | if . == null then null
-        else {home, id: (if .dk == "default" then $task else (.dk | hold_id) end)} end;
+        else {home, id: (if .dk == "default" then $task else (.dk | hold_id) end),
+              hold: (.dk | startswith("captain-hold-"))} end;
     def ref: if .home != null then
         .home as $h | .key
         | (if $h != "main" and startswith($h + ".") then .[(($h | length) + 1):] else . end)
-        | if startswith("captain-hold-") then {home: $h, id: hold_id} else null end
+        | if startswith("captain-hold-") then {home: $h, id: hold_id, hold: true} else null end
       elif (.key | startswith("status.")) then status_ref(.task | tostring | sub("^.*/"; ""))
       else .task | tostring | task_ref end;
     ( [ (.captains_call // [] | to_entries[]
@@ -664,13 +669,16 @@ mark_duplicate_cards() {  # (payload on stdin)
       | map(. + {ref: ref} | select(.ref != null))
       | group_by([.ref.home, .ref.id]) | map(select(length > 1))
       | map(sort_by([.where == "fix", .i]) | (map(select(.held))[0] // .[0]) as $kept
-            | .[] | select(. != $kept) | {where, key, kept: $kept.key}) ) as $dups
-    | ($dups | map(select(.where == "call")) | map({(.key): .kept}) | add // {}) as $call
-    | ($dups | map(select(.where == "fix")) | map({(.key): .kept}) | add // {}) as $fix
-    | .cards_to_fix = ( (.cards_to_fix // [] | map(if $fix[.key] then .problem = "duplicate of \($fix[.key]): answer there" else . end))
+            | .[] | select(. != $kept)
+            | {where, key, kept: $kept.key, echo: ($kept.held and .ref.hold == true)}) ) as $dups
+    | ($dups | map(select(.echo)) | map({(.where + "\t" + .key): true}) | add // {}) as $echo
+    | ($dups | map(select(.echo | not)) | map(select(.where == "call")) | map({(.key): .kept}) | add // {}) as $call
+    | ($dups | map(select(.echo | not)) | map(select(.where == "fix")) | map({(.key): .kept}) | add // {}) as $fix
+    | .cards_to_fix = ( (.cards_to_fix // [] | map(select($echo["fix\t" + .key] | not))
+          | map(if $fix[.key] then .problem = "duplicate of \($fix[.key]): answer there" else . end))
         + [ .captains_call // [] | .[] | select($call[.key] != null)
             | {key, task: (.context.task // .key), title, problem: "duplicate of \($call[.key]): answer there"} ] )
-    | .captains_call |= map(select($call[.key] == null))
+    | .captains_call |= map(select($call[.key] == null and ($echo["call\t" + .key] | not)))
     | if .cards_to_fix == [] then del(.cards_to_fix) else . end'
 }
 
