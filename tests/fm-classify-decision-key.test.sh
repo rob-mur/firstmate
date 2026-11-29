@@ -666,3 +666,53 @@ test_a_terminal_line_never_closes_a_keyed_decision() {
 }
 
 test_a_terminal_line_never_closes_a_keyed_decision
+
+# status_decision_openers reads, in one pass, the line that opened each asked
+# key - the newest needs-decision/blocked line folding to it - and the three
+# single-key readers answer from that same record. An unkeyed opener and an
+# explicit [key=default] share the name "default" but differ in <keyed>.
+test_openers_report_the_newest_opener_per_key() {
+  local dir f got want
+  dir=$(case_dir openers)
+  f="$dir/s.status"
+  {
+    printf 'needs-decision [key=a] [at=100]: first ask\n'
+    printf 'needs-decision [corr=0123456789abcdef] [key=b]: no time here\n'
+    printf 'working [at=150]: busy\n'
+    printf 'blocked [key=a] [at=200]: asked again\n'
+    printf 'needs-decision [at=300]: an unkeyed ask\n'
+    printf 'resolved [key=b] [at=350]: answered\n'
+  } > "$f"
+  want=$(printf 'default\t300\t0\t\nb\t\t1\t0123456789abcdef\na\t200\t1\t\n')
+  got=$(status_decision_openers "$f" default b missing a)
+  [ "$got" = "$want" ] || fail "openers: got '$got' want '$want'"
+  [ "$(status_decision_opened_epoch "$f" a)" = 200 ] || fail "opened_epoch did not read the newest opener"
+  status_decision_opened_epoch "$f" b >/dev/null && fail "opened_epoch invented a time for a line with none"
+  status_decision_opened_epoch "$f" missing >/dev/null && fail "opened_epoch answered for a key with no opener"
+  status_decision_opened_keyed "$f" a || fail "opened_keyed missed an explicit key"
+  status_decision_opened_keyed "$f" default && fail "opened_keyed read an unkeyed opener as keyed"
+  [ "$(status_decision_opened_corr "$f" b)" = 0123456789abcdef ] || fail "opened_corr missed the reply token"
+  status_decision_opened_corr "$f" a >/dev/null && fail "opened_corr invented a token"
+  printf 'needs-decision [key=default] [at=400]: stated default\n' >> "$f"
+  status_decision_opened_keyed "$f" default || fail "opened_keyed missed an explicit [key=default]"
+  pass "status_decision_openers reports each key's newest opener and the single-key readers agree"
+}
+
+test_openers_report_the_newest_opener_per_key
+
+# Only a ship or scout's done or failed line moves the open set (it ends the
+# keyless decision); for any other kind such a line passes through the fold.
+test_terminal_lines_leave_a_secondmate_fold_unchanged() {
+  local dir f kind want
+  dir=$(case_dir terminal-secondmate)
+  for kind in secondmate unknown; do
+    f="$dir/$kind.status"
+    printf 'kind=%s\n' "$kind" > "$dir/$kind.meta"
+    printf 'needs-decision: unkeyed ask\ndone: shipped one thing\nneeds-decision [key=k]: keyed ask\nfailed: one thing broke\n' > "$f"
+    want=$(printf 'default\tneeds-decision\tunkeyed ask\nk\tneeds-decision\tkeyed ask\n')
+    assert_fold "$f" "$want" "$kind: terminal lines kept both decisions"
+  done
+  pass "done and failed lines leave a non-ship, non-scout fold unchanged"
+}
+
+test_terminal_lines_leave_a_secondmate_fold_unchanged
