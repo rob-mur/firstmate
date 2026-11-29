@@ -4,6 +4,7 @@
 #   fm_bearings_card_link_states <data.json>
 #   fm_bearings_card_page_states <data.json> <state-dir> <pages-dir>
 #   fm_bearings_undecided_cards <data.json> [<link-states.json>]
+#   fm_bearings_unrecommended_cards <data.json>
 #   fm_bearings_status_decision_problem <task> <key> <note>
 #
 # ONE OWNER for the card check. bin/fm-bearings-board.sh `build` holds back
@@ -135,6 +136,17 @@
 # (from the link states fm_bearings_card_link_states printed) and/or
 # `stale page (...)` (from the page states fm_bearings_card_page_states
 # printed, merged into the same object), joined by `; `.
+#
+# fm_bearings_unrecommended_cards <data.json>: print one `<key>: no
+# recommendation (...)` line per Captain's Call decision card that offers two
+# or more options of its own (the injected reconcile choice aside) and carries
+# no `recommend_value`. Merge cards, `from_status` cards (no hold to record a
+# recommendation on) and done/not-done action cards are left out. This is a
+# separate fault from the rule above: the card still states its decision and
+# stays answerable, so build does not hold it back for this alone; it only
+# lists it in `cards_to_fix` so its owning home hears of it
+# (bin/fm-bearings-board.sh, CARDS WITH NO RECOMMENDATION). The check never
+# picks a recommendation.
 #
 # fm_bearings_status_decision_problem <task> <key> <note>: check one worker
 # status needs-decision line - <key> its decision key ("default" when the line
@@ -345,6 +357,18 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | . + $stale
     | select(length > 0)
     | "\($key): \(join("; "))"
+  ' "$1"
+}
+
+fm_bearings_unrecommended_cards() {  # <data.json>
+  jq -r '
+    .captains_call[]?
+    | select(.type != "merge" and .from_status != true and (has("off_board") | not))
+    | [ .options[]? | .value | strings | select(. != "reconcile") ] as $values
+    | select(($values | length) >= 2)
+    | select((($values | index("done")) != null and ($values | index("not-done")) != null) | not)
+    | select(((.recommend_value // "") | tostring | length) == 0)
+    | "\(.key): no recommendation (the card offers \($values | length) options and recommends none: re-hold with the recommended option marked)"
   ' "$1"
 }
 
