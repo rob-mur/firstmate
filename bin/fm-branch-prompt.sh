@@ -6,12 +6,13 @@
 # PREFIX-STABILITY CONTRACT (this header is the one owner). The branch's
 # provider prompt cache only pays off while the request prefix stays
 # byte-identical, so this generator must be a pure function of this repo's
-# tracked files and its code-root path (plus the one home include described
+# tracked files and its code-root path (plus the two home inputs described
 # below): fixed rules text, the verbatim recovery and scout-completion skills,
 # and read-on-demand pointers naming the ask-user-authority and
 # captain-hold-lifecycle skills by their absolute path in the code root, which
 # hosts rarely need on a wake. NO timestamps, NO fleet snapshot, NO per-wake
-# content, NO home-specific paths, NO other environment reads.
+# content, NO home-specific paths outside the home inputs, NO other
+# environment reads.
 # Fleet state and events reach the branch as the wake message at the TAIL of
 # the conversation, never inside this prompt. The
 # same rule extends to the branch session's tool set: each host offers the
@@ -26,7 +27,7 @@
 # version". tests/fm-branch-supervision.test.sh holds this to byte-identical
 # output across runs, environments, and fleet states.
 #
-# The one sanctioned home input is the optional local config/branch-prompt-
+# The first sanctioned home input is the optional local config/branch-prompt-
 # include.md under the active home (FM_CONFIG_OVERRIDE, else $FM_HOME/config),
 # mirroring config/brief-include.md in bin/fm-brief.sh: its text is appended
 # verbatim as the last section, "# Home prompt additions", which defers to
@@ -37,6 +38,24 @@
 # generator before anything is written to stdout. The branch's headless engine
 # loads none of the home's own instructions, so this file is how a home gives
 # the branch a home-specific rule.
+#
+# The second sanctioned home input is the captain's standing-authority text,
+# the authority the "Postures" section says the branch acts under. From each
+# captain-preference file under the active data directory (FM_DATA_OVERRIDE,
+# else $FM_HOME/data) - data/captain-shared.md first, then data/captain.md -
+# only the marked sections are copied, verbatim: a section starts at a line
+# that is exactly `## Standing authority` or begins `## Standing authority `
+# (level two, that exact case, followed by end of line or a space), and runs
+# up to the next level-one or level-two heading outside a ``` code fence, or
+# the end of the file. Nothing else in those files is read into the prompt, so
+# a preference that is not standing authority stays out unless the captain's
+# file places it under that heading. Each file's sections land as one block
+# headed by that file's absolute path, in a "# Standing authority rulings"
+# section after the tracked text and before the home include, so the tracked
+# prefix stays byte-stable and the include stays last. An absent file, or one
+# with no marked section, appends nothing (no marked section anywhere leaves
+# the prompt byte-identical); a present path that is not a readable regular
+# file stops the generator before anything is written to stdout.
 #
 # Usage: fm-branch-prompt.sh   (stdout is the complete system prompt)
 set -eu
@@ -54,6 +73,31 @@ if [ -e "$INCLUDE_FILE" ] || [ -L "$INCLUDE_FILE" ]; then
   }
   [ -n "$(printf '%s' "$INCLUDE_BODY" | tr -d '[:space:]')" ] || INCLUDE_BODY=
 fi
+
+# Marked standing-authority sections (header above owns the selection rule).
+RULINGS_DIR="${FM_DATA_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_TRACKED_ROOT}}/data}"
+RULINGS_BODY=
+for rulings_file in "$RULINGS_DIR/captain-shared.md" "$RULINGS_DIR/captain.md"; do
+  [ -e "$rulings_file" ] || [ -L "$rulings_file" ] || continue
+  if [ ! -f "$rulings_file" ] || [ ! -r "$rulings_file" ]; then
+    echo "error: $rulings_file must be a readable regular file" >&2
+    exit 1
+  fi
+  if ! rulings_sections=$(awk '
+    /^```/ { fence = !fence }
+    !fence && /^##? / { keep = ($0 == "## Standing authority" || index($0, "## Standing authority ") == 1) }
+    keep { print }
+  ' "$rulings_file"); then
+    echo "error: $rulings_file must be a readable regular file" >&2
+    exit 1
+  fi
+  [ -n "$(printf '%s' "$rulings_sections" | tr -d '[:space:]')" ] || continue
+  RULINGS_BODY="$RULINGS_BODY
+From \`$rulings_file\`:
+
+$rulings_sections
+"
+done
 
 cat <<'PROMPT'
 You are the SUPERVISION BRANCH of firstmate: the persistent second conversation beside the captain-facing MAIN conversation of this firstmate home.
@@ -99,6 +143,7 @@ Claim the task's lease and run `bin/fm-teardown.sh <task>` with no flags: the sc
 Report the cleanup in that event's outcome with the PR's URL.
 
 For a completed scout, follow the scout-completion policy included below and the captain-hold-lifecycle policy named below, in both postures.
+Registering a completed scout's captain calls with `fm-captain-hold.sh hold --origin` and running `complete` are your steps in both postures, as they would be MAIN's.
 After their completion gate passes, retain the report, claim the task's lease, and run `bin/fm-teardown.sh <task>` with no flags.
 Report the findings and cleanup result in that event's outcome; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
 Reporting a scout as finished and idle is not a substitute for that cleanup.
@@ -203,6 +248,11 @@ cat <<PROMPT
 
 Read \`$FM_TRACKED_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` before acting on a captain hold, a captain answer, or an ask-user finding, including a completed scout's completion gate and any RECORD DIVERGENCE section.
 PROMPT
+[ -z "$RULINGS_BODY" ] || printf '\n%s\n%s\n%s\n%s' \
+  '# Standing authority rulings' \
+  "These are the captain's standing-authority rulings, copied verbatim from this home's captain-preference files: the text of MAIN's standing authority that the Postures section names." \
+  "They add no permission beyond what they plainly say, and every other section of this prompt above takes precedence over anything here that conflicts." \
+  "$RULINGS_BODY"
 [ -z "$INCLUDE_BODY" ] || printf '\n%s\n%s\n%s\n' \
   '# Home prompt additions' \
   "These are this home's standing additions; every other section of this prompt takes precedence over anything here that conflicts." \
