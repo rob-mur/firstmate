@@ -1584,6 +1584,36 @@ test_every_held_or_in_flight_secondmate_task_has_a_row() {
   pass "every held or in-flight second mate task has a row naming its wait"
 }
 
+# With no --snapshot the generator builds the snapshot itself, and Under way
+# must list every in-flight worker rather than the snapshot's in_flight cap.
+test_the_default_snapshot_puts_every_in_flight_worker_under_way() {
+  local home fakebin p i ids
+  fresh_homes underway-all
+  home=$FM_HOME
+  mkdir -p "$home/state" "$home/data" "$home/projects" "$home/config"
+  fakebin=$(fm_fakebin "$home")
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in display-message) printf '%%1\n' ;; esac
+exit 0
+SH
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fakebin/no-mistakes"
+  chmod +x "$fakebin/tmux" "$fakebin/no-mistakes"
+  printf '## In flight\n' > "$home/data/backlog.md"
+  for i in 1 2 3 4 5; do
+    mkdir -p "$home/projects/wt-$i"
+    printf -- '- [ ] task-%s - Task %s (repo: repo-%s) (kind: ship) (since 2026-07-11)\n' "$i" "$i" "$i" >> "$home/data/backlog.md"
+    fm_write_meta "$home/state/task-$i.meta" "window=firstmate:fm-task-$i" \
+      "worktree=$home/projects/wt-$i" "project=repo-$i" "harness=claude" "kind=ship" "mode=local-only"
+    printf 'working: building %s\n' "$i" > "$home/state/task-$i.status"
+  done
+  p=$(PATH="$fakebin:$PATH" FM_BEARINGS_IN_FLIGHT=2 FM_BEARINGS_BOARD_PR_CHECK=0 FM_BEARINGS_BOARD_MR_CHECK=0 \
+    FM_BEARINGS_NOW=2026-07-11T18:00:00Z "$GEN") || fail "the generator failed without --snapshot"
+  ids=$(jq -r '[.underway[].id] | sort | join(",")' <<<"$p")
+  assert_equals "task-1,task-2,task-3,task-4,task-5" "$ids" "Under way lists every in-flight worker past the snapshot cap"
+  pass "the default snapshot puts every in-flight worker under way"
+}
+
 test_a_round_a_newer_round_superseded_leaves_the_board() {
   local snap="$TMP_ROOT/rounds.json" p
   fresh_homes rounds
@@ -2949,6 +2979,7 @@ fm_test_run \
   test_page_live_lines_fold_their_links_into_the_mr_card \
   test_a_secondmate_dated_hold_waits_with_its_date \
   test_every_held_or_in_flight_secondmate_task_has_a_row \
+  test_the_default_snapshot_puts_every_in_flight_worker_under_way \
   test_a_round_a_newer_round_superseded_leaves_the_board \
   test_a_numbered_option_question_stays_a_card_when_an_option_says_until \
   test_card_links_are_labelled_by_what_they_point_at \
