@@ -125,7 +125,9 @@
 #
 # fm_bearings_undecided_cards <data.json> [<link-states.json>]: print one
 # `<key>: <problem>` line per Captain's Call card in an fm-bearings-board.v1
-# payload that fails the rule, <problem> being `missing <field> (<why>)[, ...]`,
+# payload that fails the rule, <problem> being `missing <field> (<why>)[, ...]`
+# (a heading that is only the default "Captain call from <home>" title is a
+# missing `question heading`, page-backed cards included),
 # `options given twice (...)`, `heading carries several calls (...)`,
 # `heading cut short (...)`, `background ends in a dangling fragment (...)`,
 # `duplicate link (<url> ...)` and/or
@@ -235,7 +237,14 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | (((.options | length) == 0)
        and any(.links[]?; has("page")
                or ((.url // "") | test("^http://dev-1\\.tailf848b0\\.ts\\.net:4387(?:[/?#]|$)")))) as $page_backed
-    | select(($page_backed | not) or ($stale | length) > 0)
+    # A captain outcome held with no subject (bin/fm-branch-report.sh --ask)
+    # is titled only "Captain call from <home>": as the heading (the first
+    # prompt, else the title) it names no decision, even when the body asks
+    # one, and a page-backed card shows it too.
+    | (([.question, .decide] | map(text) | map(select(length > 0)))[0] // (.title | text)) as $heading
+    | ($heading | test("^(?:[A-Za-z0-9._-]+: )?Captain call from (?:fleet supervision|[A-Za-z0-9._/-]+)$")) as $default_head
+    | "question heading (the heading is only the default \"\($heading)\", which names no decision: re-hold with a --title that names it, or ask the question first in the reason)" as $default_head_problem
+    | select(($page_backed | not) or ($stale | length) > 0 or $default_head)
     | .key as $key
     | ([.question, .decide] | map(text) | map(select(length > 0))) as $prompts
     | (.from_status == true) as $raised
@@ -278,7 +287,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | ( if $pr_ask then $urls | map(link_norm) | unique
           | map(select($states[.] != null) | "names \(.), already \($states[.]), and asks to review or merge it")
         else [] end ) as $over
-    | [ (if $reason_asks then empty
+    | ([ (if $reason_asks then empty
          elif ($prompts | length) == 0 and (.title | asks | not) and ($action_asked | not)
          then "question (no question or decide prompt, and the title is not a question)"
          elif ($prompts | length) > 0 and (any($prompts[]; asks) | not)
@@ -298,7 +307,9 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
          then "options (the question offers lettered (a)/(b) choices but the card offers \($offers): write each as \"Option a: ...\")"
          else empty end),
         (if ($raised | not) and ($linked | not)
-         then "link (no link: re-hold with --link <url|page:id> or --no-link)" else empty end) ] as $missing
+         then "link (no link: re-hold with --link <url|page:id> or --no-link)" else empty end) ]
+       | if $default_head and (any(.[]; startswith("question")) | not) then [$default_head_problem] + . else . end
+      ) as $missing
     | ((.options | length) > 0
        and ((.about // "") | strings | option_parse_by("inline-letter")) != null) as $twice
     # The heading is the first prompt, else the title. Urls are dropped so a `?` in a
@@ -330,7 +341,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
         (if $twice then "options given twice (the background lists lettered a) b) choices as well as the card options: re-post without the list in the reason)" else empty end),
         ($dups[] | "duplicate link (\(.) is listed more than once: keep one)"),
         $over[] ]
-    | if $page_backed then [] else . end
+    | if $page_backed then (if $default_head then ["missing " + $default_head_problem] else [] end) else . end
     | . + $stale
     | select(length > 0)
     | "\($key): \(join("; "))"
