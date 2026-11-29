@@ -116,6 +116,106 @@ test_branch_prompt_home_include_is_appended_last() {
   pass "fm-branch-prompt.sh: the home prompt include lands last, verbatim, and refuses an unusable path"
 }
 
+# The branch acts under MAIN's standing authority, so a home's captain-
+# preference files reach the prompt - but only their `## Standing authority`
+# sections, verbatim, after the tracked text and before the home include.
+test_branch_prompt_appends_marked_standing_authority_rulings() {
+  local home data base out rulings last_heading
+  home="$TMP_ROOT/prompt-rulings-home"
+  data="$home/data"
+  mkdir -p "$data" "$home/config"
+  base=$(FM_HOME="$TMP_ROOT/prompt-rulings-none" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed without a home"
+
+  # True negative: preference files with no marked section add nothing, even
+  # when other sections talk about standing authority or use a deeper heading.
+  cat > "$data/captain.md" <<'EOF'
+# Captain preferences
+
+## Phone channel: Telegram
+- Ping the phone for captain rows. This is not standing authority.
+
+### Standing authority deeper heading
+- A level-three heading is not the marker.
+
+## Standing authorityish
+- A longer word is not the marker.
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed with unmarked preference files"
+  [ "$out" = "$base" ] || fail "captain preferences without a marked section changed the branch prompt"
+
+  cat > "$data/captain-shared.md" <<'EOF'
+# Shared captain preferences
+
+## Open-source contributions go through the fork
+- SHARED-NOT-AUTHORITY: offer a fork PR first.
+
+## Standing authority before raising a card (2026-11-19)
+- SHARED-RULING: do reversible housekeeping on auto-merge projects; do not ask.
+
+```text
+## Not a heading inside a fence
+```
+- SHARED-RULING-TAIL: still inside the section after the fence.
+
+## Git identity
+- SHARED-NOT-AUTHORITY-2: commit as the captain.
+EOF
+  cat >> "$data/captain.md" <<'EOF'
+
+## Standing authority
+- LOCAL-RULING: patches land on local/patches once tests pass.
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed with marked rulings"
+  case "$out" in
+    "$base"*) ;;
+    *) fail "the rulings did not leave the tracked prompt as an unchanged prefix" ;;
+  esac
+  rulings=${out#"$base"}
+  assert_contains "$rulings" "# Standing authority rulings" "rulings section heading missing"
+  assert_contains "$rulings" "From \`$data/captain-shared.md\`:" "shared rulings block does not name its source file"
+  assert_contains "$rulings" "From \`$data/captain.md\`:" "local rulings block does not name its source file"
+  assert_contains "$rulings" "## Standing authority before raising a card (2026-11-19)
+- SHARED-RULING: do reversible housekeeping on auto-merge projects; do not ask." "shared ruling not carried verbatim"
+  assert_contains "$rulings" "## Not a heading inside a fence" "a fenced line ended the marked section"
+  assert_contains "$rulings" "SHARED-RULING-TAIL" "the marked section was cut short"
+  assert_contains "$rulings" "## Standing authority
+- LOCAL-RULING: patches land on local/patches once tests pass." "local ruling not carried verbatim"
+  case "$rulings" in
+    *"captain-shared.md"*"SHARED-RULING"*"captain.md\`:"*"LOCAL-RULING"*) ;;
+    *) fail "rulings blocks are not ordered shared then local" ;;
+  esac
+  local marker
+  for marker in SHARED-NOT-AUTHORITY SHARED-NOT-AUTHORITY-2 'Ping the phone' 'level-three heading' 'longer word'; do
+    assert_not_contains "$rulings" "$marker" "a preference outside a marked section reached the prompt: $marker"
+  done
+  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh")" = "$out" ] || fail "branch prompt with rulings is not byte-stable across runs"
+
+  # FM_DATA_OVERRIDE selects the data directory, like every other data reader.
+  out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$TMP_ROOT/prompt-rulings-empty-data" "$ROOT/bin/fm-branch-prompt.sh") \
+    || fail "branch prompt failed under FM_DATA_OVERRIDE"
+  [ "$out" = "$base" ] || fail "FM_DATA_OVERRIDE did not select the data directory"
+
+  # The home include still lands last, after the rulings.
+  printf '%s\n' 'HOME-INCLUDE-LINE' > "$home/config/branch-prompt-include.md"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt failed with rulings and an include"
+  case "$out" in
+    *"LOCAL-RULING"*"# Home prompt additions"*"HOME-INCLUDE-LINE"*) ;;
+    *) fail "the home include did not follow the rulings" ;;
+  esac
+  last_heading=$(printf '%s\n' "$out" | grep '^# ' | tail -n 1)
+  [ "$last_heading" = '# Home prompt additions' ] || fail "include was not the last section with rulings present (got: $last_heading)"
+  rm -f "$home/config/branch-prompt-include.md"
+
+  # An unusable preference path stops the generator before any output.
+  rm -f "$data/captain.md"
+  mkdir "$data/captain.md"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh" 2>/dev/null) && fail "an unusable captain.md path did not stop the branch prompt"
+  [ -z "$out" ] || fail "an unusable captain.md still emitted a partial prompt"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-branch-prompt.sh" 2>&1 >/dev/null)
+  assert_contains "$out" "captain.md must be a readable regular file" "unusable preference refusal did not name the file"
+  pass "fm-branch-prompt.sh: only marked standing-authority sections are appended, verbatim, with their sources"
+}
+
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   local prompt skill
   prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
@@ -126,6 +226,9 @@ test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
     *"For a completed scout, follow the scout-completion policy included below and the captain-hold-lifecycle policy named below, in both postures."*"After their completion gate passes, retain the report, claim the task's lease, and run \`bin/fm-teardown.sh <task>\` with no flags."*"Report the findings and cleanup result in that event's outcome; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand."*) ;;
     *) fail "branch prompt omits the completed-scout cleanup sequence or refusal reporting" ;;
   esac
+  assert_contains "$prompt" \
+    "Registering a completed scout's captain calls with \`fm-captain-hold.sh hold --origin\` and running \`complete\` are your steps in both postures, as they would be MAIN's." \
+    "branch prompt does not give the branch the completed-scout hold registration and completion steps"
   assert_contains "$prompt" \
     "Reporting a scout as finished and idle is not a substitute for that cleanup." \
     "branch prompt permits stopping after an idle assessment of a completed scout"
@@ -1711,6 +1814,7 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
+test_branch_prompt_appends_marked_standing_authority_rulings
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail
