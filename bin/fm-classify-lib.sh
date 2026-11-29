@@ -1059,11 +1059,15 @@ status_open_decisions() {  # <status-file> [<kind>]
   while IFS= read -r line || [ -n "$line" ]; do
     status_line_verb "$line" verb
     case "$verb" in
-      needs-decision|blocked|done|failed|"$resolve"|"$held")
-        _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" '' folded
-        open=$folded
-        ;;
+      needs-decision|blocked|"$resolve"|"$held") ;;
+      # A done or failed line moves the set only for a ship or scout (it closes
+      # the keyless decision); for any other kind the fold passes it through, so
+      # a long secondmate log of done lines skips the fold's per-line work.
+      done|failed) case "$kind" in ship|scout) ;; *) continue ;; esac ;;
+      *) continue ;;
     esac
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" '' folded
+    open=$folded
   done < "$f"
   printf '%s' "$open"
 }
@@ -1106,38 +1110,77 @@ EOF
   printf '%s' "$hist"
 }
 
-# The emission epoch of the line that opened keyed decision <key> in the log -
-# the newest needs-decision/blocked line carrying it, which is the record the
-# fold keeps open. Prints nothing and returns 1 when that line has no [at=] time.
-status_decision_opened_epoch() {  # <status-file> <key>
-  local f=$1 want=$2 line verb key epoch='' found=1
+# The line that opened each keyed decision in the log - the newest
+# needs-decision/blocked line folding to that key, which is the record the fold
+# keeps open - read in ONE pass with no process per line, whatever the number
+# of keys asked. Prints one TAB-separated "<key>\t<epoch>\t<keyed>\t<corr>" line
+# per asked <key> that has such a line, in argument order: <epoch> is that
+# line's [at=] time or empty when it has none, <keyed> is 1 when it carries an
+# explicit [key=...] token (the fold names an unkeyed decision "default", the
+# same name an explicit [key=default] gets), and <corr> is its reply token
+# (_fm_status_line_corr) or empty. A key with no opener prints nothing. The
+# three status_decision_opened_* readers below answer from this record, so a
+# caller asking several of them for several keys can read it once instead.
+status_decision_openers() {  # <status-file> <key>...
+  local f=$1 line verb key i n __fm_op_want __fm_op_epoch __fm_op_stated __fm_op_corr
+  shift
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  [ "$#" -gt 0 ] || return 0
+  n=$#
+  i=0
+  # One local per asked key holds its newest opener line (no associative
+  # arrays, so this runs on bash 3.2 as well as 4+).
+  while [ "$i" -lt "$n" ]; do i=$((i + 1)); local "__fm_op_line_$i="; done
   while IFS= read -r line || [ -n "$line" ]; do
     status_line_verb "$line" verb
     case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
-    key=$(_fm_decision_key "$line") || continue
-    [ "$key" = "$want" ] || continue
-    if _fm_status_at_epoch "$line" epoch; then found=0; else found=1; fi
+    _fm_decision_key "$line" default key || continue
+    i=0
+    for __fm_op_want in "$@"; do
+      i=$((i + 1))
+      [ "$__fm_op_want" = "$key" ] || continue
+      printf -v "__fm_op_line_$i" '%s' "$line"
+      break
+    done
   done < "$f"
-  [ "$found" -eq 0 ] || return 1
+  i=0
+  for key in "$@"; do
+    i=$((i + 1))
+    eval "line=\${__fm_op_line_$i}"
+    [ -n "$line" ] || continue
+    _fm_status_at_epoch "$line" __fm_op_epoch || __fm_op_epoch=''
+    __fm_op_stated=''
+    _fm_decision_key "$line" '' __fm_op_stated || __fm_op_stated=''
+    __fm_op_corr=$(_fm_status_line_corr "$line") || __fm_op_corr=''
+    [ -z "$__fm_op_stated" ] || __fm_op_stated=1
+    printf '%s\t%s\t%s\t%s\n' "$key" "$__fm_op_epoch" "${__fm_op_stated:-0}" "$__fm_op_corr"
+  done
+}
+
+# The emission epoch of the line that opened keyed decision <key> in the log
+# (status_decision_openers). Prints nothing and returns 1 when that line has no
+# [at=] time.
+status_decision_opened_epoch() {  # <status-file> <key>
+  local rec epoch
+  rec=$(status_decision_openers "$1" "$2") || return 1
+  [ -n "$rec" ] || return 1
+  epoch=${rec#*$'\t'}
+  epoch=${epoch%%$'\t'*}
+  [ -n "$epoch" ] || return 1
   printf '%s\n' "$epoch"
 }
 
-# 0 when the line that opened decision <key> in the log - the newest
-# needs-decision/blocked line folding to it - carries an explicit [key=...]
-# token. The fold names an unkeyed decision "default", the same name an explicit
-# [key=default] gets, so this is how a reader tells the two apart.
+# 0 when the line that opened decision <key> in the log
+# (status_decision_openers) carries an explicit [key=...] token. The fold names
+# an unkeyed decision "default", the same name an explicit [key=default] gets,
+# so this is how a reader tells the two apart.
 status_decision_opened_keyed() {  # <status-file> <key>
-  local f=$1 want=$2 line verb key keyed=1
-  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    status_line_verb "$line" verb
-    case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
-    key=$(_fm_decision_key "$line") || continue
-    [ "$key" = "$want" ] || continue
-    if [ -n "$(_fm_decision_key "$line" '')" ]; then keyed=0; else keyed=1; fi
-  done < "$f"
-  return "$keyed"
+  local rec keyed
+  rec=$(status_decision_openers "$1" "$2") || return 1
+  [ -n "$rec" ] || return 1
+  keyed=${rec#*$'\t'*$'\t'}
+  keyed=${keyed%%$'\t'*}
+  [ "$keyed" = 1 ]
 }
 
 # The correlation token a status line carries as its reply marker: a whole
@@ -1166,21 +1209,15 @@ _fm_status_line_corr() {  # <status-line>
   return 1
 }
 
-# The correlation token of the line that opened decision <key> in the log - the
-# newest needs-decision/blocked line folding to it, as above - when that line
-# is a reply to a marked request (see _fm_status_line_corr). Prints the hex and
-# returns 0, or returns 1 when the opener carries none.
+# The correlation token of the line that opened decision <key> in the log
+# (status_decision_openers) when that line is a reply to a marked request (see
+# _fm_status_line_corr). Prints the hex and returns 0, or returns 1 when the
+# opener carries none.
 status_decision_opened_corr() {  # <status-file> <key>
-  local f=$1 want=$2 line verb key corr=''
-  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    status_line_verb "$line" verb
-    case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
-    key=$(_fm_decision_key "$line") || continue
-    [ "$key" = "$want" ] || continue
-    corr=$(_fm_status_line_corr "$line") || corr=''
-  done < "$f"
-  [ -n "$corr" ] || return 1
+  local rec corr
+  rec=$(status_decision_openers "$1" "$2") || return 1
+  corr=${rec##*$'\t'}
+  [ -n "$rec" ] && [ -n "$corr" ] || return 1
   printf '%s\n' "$corr"
 }
 
@@ -1193,16 +1230,26 @@ status_decision_opened_corr() {  # <status-file> <key>
 # without that script and a line whose opening time is unknown. All of the
 # task's lines go to that script's `answered-batch` in one process.
 status_open_decisions_tag_answered() {  # <task> <status-file>
-  local task=$1 f=$2 line key opened open_lines='' batch='' answers='' answered_id
+  local task=$1 f=$2 line key opened open_lines='' batch='' answers='' answered_id rec
   local hold="$_FM_CLASSIFY_LIB_DIR/fm-captain-hold.sh"
+  local -a keys=()
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     open_lines="$open_lines$line"$'\n'
-    key=${line%%$'\t'*}
-    if [ -x "$hold" ] && opened=$(status_decision_opened_epoch "$f" "$key"); then
-      batch="$batch$key"$'\t'"$opened"$'\n'
-    fi
+    keys+=("${line%%$'\t'*}")
   done
+  # Every key's opening time from one read of the log (status_decision_openers).
+  if [ -x "$hold" ] && [ "${#keys[@]}" -gt 0 ]; then
+    while IFS= read -r rec; do
+      [ -n "$rec" ] || continue
+      key=${rec%%$'\t'*}
+      opened=${rec#*$'\t'}
+      opened=${opened%%$'\t'*}
+      [ -n "$opened" ] && batch="$batch$key"$'\t'"$opened"$'\n'
+    done <<EOF
+$(status_decision_openers "$f" "${keys[@]}" 2>/dev/null)
+EOF
+  fi
   if [ -n "$batch" ]; then
     answers=$(printf '%s' "$batch" | "$hold" answered-batch "$task" 2>/dev/null) || answers=''
   fi
