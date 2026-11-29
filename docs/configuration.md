@@ -1501,6 +1501,11 @@ Before changing it, inspect the current file and curate the matching bullet in p
 Shared captain preferences that apply across secondmate domains live only in the primary home's optional `data/captain-shared.md`.
 `secondmate-provisioning` owns its propagation contract, including the required header, read-only secondmate copies, quarantine diagnostics, and the rollout rule that existing homes trim `data/captain.md` by hand after first propagation rather than deleting private content automatically.
 
+A level-two heading that is exactly `## Standing authority`, or begins `## Standing authority ` (for example `## Standing authority before raising a card (2026-11-19)`), marks standing-authority rulings in either file.
+The supervision branch's prompt carries those marked sections verbatim with their source path, and nothing else from these files, because the branch acts under MAIN's standing authority without loading the home's instructions.
+Put only rulings the captain gave as standing authority under that heading; every other preference stays under its own heading and never reaches the branch.
+`bin/fm-branch-prompt.sh`'s header owns the exact section boundaries and ordering.
+
 ## Operational learnings (data/learnings.md)
 
 Fleet-local operational facts and gotchas live locally in `data/learnings.md`; it is gitignored and printed after the captain-preference files in the session-start context digest.
@@ -2374,6 +2379,7 @@ The text is static and never executed or expanded; secondmate charters never tak
 The optional local, gitignored `config/branch-prompt-include.md` adds standing home rules to the supervision branch's system prompt, the way `config/brief-include.md` extends worker briefs.
 The branch's headless engine loads none of the home's own hooks, `CLAUDE.md`, skills, or plugins, so this file is how a home gives the branch a home-specific rule.
 When the file exists, `bin/fm-branch-prompt.sh` appends its text verbatim as the prompt's last section, `# Home prompt additions`, which defers to every other section of the prompt.
+It lands after the captain's marked standing-authority rulings ([captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd)), the prompt's only other home input.
 
 An absent or blank file leaves the prompt byte-identical, while a present path that is not a readable regular file stops the generator before it emits anything, so the branch does not start.
 The text is static and never executed or expanded, and an edit takes effect when the branch next builds its prompt for a new conversation.
