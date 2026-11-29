@@ -1077,6 +1077,103 @@ test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once() 
   pass "a broken card another home holds reaches cards to fix with its reason and home, and that home hears once per version"
 }
 
+card_notices() {  # <home> <key>
+  if [ -f "$1/sends" ]; then grep -c "^Card: $2 " "$1/sends"; else echo 0; fi
+}
+
+# The live case: cd held cd-1105-version-design with no options, so build held
+# it back from Captain's Call, but only main's drain named it and cd, which
+# owns the card, never heard.
+held_back_calls() {  # <home> <question of cd's card>
+  jq -n --arg q "$2" '{captains_call_extra: [
+      {key: "cd-1105-version-design", type: "decision", repo: null, title: "Version design",
+       question: $q, context: {task: "cd/cd-1105-version-design"}, no_link: true, options: []},
+      {key: "main-own-card", type: "decision", repo: null, title: "Own card",
+       question: "Should main keep its own card?", context: {task: "main-own-card"}, no_link: true, options: []}]}' \
+    > "$1/calls.json"
+}
+
+test_a_card_the_build_holds_back_reaches_its_owning_home_once_per_version() {
+  local home data msg
+  home=$(make_notify_home held-route 0)
+  held_back_calls "$home" "Which version design should cd ship?"
+  notify_refresh "$home" || fail "the first rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  data=$(extract_board_data "$home")
+  jq -e '[.captains_call[]?.key | select(. == "cd-1105-version-design" or . == "main-own-card")] == []' \
+    <<<"$data" >/dev/null || fail "the build no longer holds both cards back: $(jq -c '[.captains_call[]?.key]' <<<"$data")"
+  jq -e '[.cards_to_fix[] | select(.key == "cd-1105-version-design")][0]
+      | .owner_home == "cd" and (.version | type) == "string" and (has("home") | not)' \
+    <<<"$data" >/dev/null || fail "the held-back card does not carry its owning home and a version: $(jq -c '.cards_to_fix' <<<"$data")"
+  jq -e '[.cards_to_fix[] | select(.key == "main-own-card")][0] | has("owner_home") | not' \
+    <<<"$data" >/dev/null || fail "a main-owned held-back card carries an owning home: $(jq -c '.cards_to_fix' <<<"$data")"
+  assert_equals "1" "$(sends "$home")" "the first rebuild did not send exactly one message"
+  msg=$(last_send "$home")
+  grep -qx 'cd' <<<"$msg" || fail "the notice did not go to cd: $msg"
+  grep -qx "FM_HOME=$home" <<<"$msg" || fail "the notice was not sent through this home: $msg"
+  grep -q '^Card: cd-1105-version-design (version ' <<<"$msg" || fail "the notice does not name the card: $msg"
+  grep -qx 'Fault: missing options (no options and no free-text answer)' <<<"$msg" || fail "the notice does not carry the fault: $msg"
+  grep -q 'held back a decision card this home owns' <<<"$msg" || fail "the notice does not say the card was held back: $msg"
+  assert_equals "0" "$(card_notices "$home" main-own-card)" "a main-owned held-back card was sent"
+  notify_refresh "$home" || fail "the second rebuild failed"
+  assert_equals "1" "$(card_notices "$home" cd-1105-version-design)" "a second rebuild sent the same card version again"
+  held_back_calls "$home" "Which version design should cd ship first?"
+  notify_refresh "$home" || fail "the rebuild with a changed card failed"
+  assert_equals "2" "$(card_notices "$home" cd-1105-version-design)" "a changed card did not send exactly one more notice"
+  notify_refresh "$home" || fail "the rebuild after the changed card failed"
+  assert_equals "2" "$(card_notices "$home" cd-1105-version-design)" "the changed card was sent again"
+  assert_equals "0" "$(card_notices "$home" main-own-card)" "a main-owned held-back card was sent"
+  pass "a card the build holds back reaches its owning home once per version, and a main-owned one stays unsent"
+}
+
+# The live case: a mate posted a two-option card with no recommended option;
+# it reached Captain's Call and nothing told the mate to mark one.
+unrecommended_calls() {  # <home>
+  jq -n '{captains_call_extra: [
+      {key: "cd-2-pick", type: "decision", repo: null, title: "Pick a design",
+       question: "Which design should cd build?", context: {task: "cd/cd-2-pick"}, no_link: true,
+       options: [{value: "a", label: "Design A"}, {value: "b", label: "Design B"}]},
+      {key: "cd-3-pick", type: "decision", repo: null, title: "Pick a store",
+       question: "Which store should cd use?", context: {task: "cd/cd-3-pick"}, no_link: true,
+       options: [{value: "a", label: "Store A"}, {value: "b", label: "Store B"}], recommend_value: "a"},
+      {key: "cd-4-go", type: "decision", repo: null, title: "Go ahead",
+       question: "May cd go ahead?", context: {task: "cd/cd-4-go"}, no_link: true,
+       options: [{value: "yes", label: "Yes"}]},
+      {key: "main-pick", type: "decision", repo: null, title: "Pick a name",
+       question: "Which name should main use?", context: {task: "main-pick"}, no_link: true,
+       options: [{value: "a", label: "Name A"}, {value: "b", label: "Name B"}]}]}' > "$1/calls.json"
+}
+
+test_a_card_with_no_recommendation_stays_on_captains_call_and_its_owner_hears_once() {
+  local home data msg
+  home=$(make_notify_home unrecommended-route 0)
+  unrecommended_calls "$home"
+  notify_refresh "$home" || fail "the rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  data=$(extract_board_data "$home")
+  jq -e '[.captains_call[]?.key] as $k | all(("cd-2-pick", "cd-3-pick", "cd-4-go", "main-pick"); . as $x | $k | index($x))' \
+    <<<"$data" >/dev/null || fail "a card was held back from Captain's Call: $(jq -c '[.captains_call[]?.key]' <<<"$data")"
+  jq -e '([.cards_flagged[]? | select(.key == "cd-2-pick")][0]
+        | .owner_home == "cd" and (.version | type) == "string" and (.problem | startswith("no recommendation")))
+      and ([.cards_to_fix[]?.key | select(. == "cd-2-pick")] == [])' \
+    <<<"$data" >/dev/null || fail "the card with no recommendation is not flagged with its owning home: $(jq -c '{cards_to_fix, cards_flagged}' <<<"$data")"
+  jq -e '[.cards_flagged[]?.key | select(. == "cd-3-pick" or . == "cd-4-go")] == []' \
+    <<<"$data" >/dev/null || fail "a recommended or one-option card was flagged: $(jq -c '.cards_flagged' <<<"$data")"
+  jq -e '[.captains_call[] | select(.key == "cd-2-pick")][0] | has("recommend_value") | not' \
+    <<<"$data" >/dev/null || fail "the build picked a recommendation: $(jq -c '.captains_call' <<<"$data")"
+  if grep -q $'\tcd-2-pick\t' "$home/state/board-cards-to-fix" 2>/dev/null; then
+    fail "a card still on Captain's Call reached main's cards to fix: $(cat "$home/state/board-cards-to-fix")"
+  fi
+  assert_equals "1" "$(sends "$home")" "the rebuild did not send exactly one message"
+  msg=$(last_send "$home")
+  grep -qx 'cd' <<<"$msg" || fail "the notice did not go to cd: $msg"
+  grep -q '^Card: cd-2-pick (version ' <<<"$msg" || fail "the notice does not name the card: $msg"
+  grep -q '^Fault: no recommendation' <<<"$msg" || fail "the notice does not carry the fault: $msg"
+  grep -q 'still on Captain' <<<"$msg" || fail "the notice does not say the card is still shown: $msg"
+  assert_equals "0" "$(card_notices "$home" main-pick)" "a main-owned card with no recommendation was sent"
+  notify_refresh "$home" || fail "the second rebuild failed"
+  assert_equals "1" "$(sends "$home")" "a second rebuild sent the same card version again"
+  pass "a card with no recommendation stays on Captain's Call and its owning home hears once"
+}
+
 # A stand-in for the bearings board's run: with --verdicts it only publishes
 # the Broken verdicts to $FM_STATE/board-broken.json with a fresh as_of; any
 # other mode stands for the full run that records the captain's saved answers
@@ -1328,6 +1425,8 @@ fm_test_run \
   test_a_captain_call_change_tells_board_keeper_once \
   test_a_card_held_back_into_cards_to_fix_never_joins \
   test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once \
+  test_a_card_the_build_holds_back_reaches_its_owning_home_once_per_version \
+  test_a_card_with_no_recommendation_stays_on_captains_call_and_its_owner_hears_once \
   test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor \
   test_no_verdicts_command_runs_without_its_config \
   test_a_failing_verdicts_command_never_fails_the_refresh_and_logs_once \
