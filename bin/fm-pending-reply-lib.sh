@@ -76,7 +76,10 @@
 #   grace_secs=             bounded grace before recovery, and before the
 #                           missed-report escalation, are eligible - measured
 #                           from the relevant turn's completion (request or
-#                           recovery), never from delivery or send time
+#                           recovery), never from delivery or send time; a turn
+#                           observed while the mate has not yet taken that
+#                           message from its inbox never counts as completion
+#                           (fm_pending_reply_corr_unread)
 #
 # Child result (config/reply-child-state, off by default): these three fields
 # are added only at resolution in an opted-in parent home. Answering a request
@@ -847,8 +850,27 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
   return 0
 }
 
+# 0 while the local inbox of <task_id> still holds an untaken record carrying
+# corr=<corr_id>: the request, or its recovery repost. A rate-limited, stopped,
+# or exited mate reads idle without having seen the message, so no turn can
+# have answered it yet. The inbox's own re-ring ladder (bin/fm-task-inbox-lib.sh
+# fm_task_inbox_due_action) recovers a record that is never taken. A remote
+# mate's inbox is not on this machine, so it never gates here.
+fm_pending_reply_corr_unread() {  # <state-dir> <task_id> <corr_id>
+  local state=$1 task_id=$2 corr=$3 f
+  [ -n "$task_id" ] && [ -n "$corr" ] || return 1
+  fm_pending_reply_target_is_remote "$state" "$task_id" && return 1
+  # Path layout owned by fm_task_inbox_dir; only root records are untaken.
+  for f in "$state/$task_id.inbox"/*.msg; do
+    [ -f "$f" ] || continue
+    grep -Fq -- "corr=$corr" "$f" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 # Observe backend busy/idle evidence for the active turn without reading chat.
-# busy_state must be one of: busy | idle | unknown.
+# busy_state must be one of: busy | idle | unknown. Evidence is ignored while
+# the turn's message is still untaken (fm_pending_reply_corr_unread).
 fm_pending_reply_observe_busy() {  # <state-dir> <corr_id> <busy_state>
   local state=$1 corr=$2 busy_state=$3
   local rec phase delivered now seen completed field_seen field_completed
@@ -867,6 +889,10 @@ fm_pending_reply_observe_busy() {  # <state-dir> <corr_id> <busy_state>
   else
     field_seen=recovery_turn_seen_busy
     field_completed=recovery_turn_completed_epoch
+  fi
+  if fm_pending_reply_corr_unread "$state" \
+    "$(fm_pending_reply_get "$rec" task_id)" "$corr"; then
+    return 0
   fi
   seen=$(fm_pending_reply_get "$rec" "$field_seen")
   completed=$(fm_pending_reply_get "$rec" "$field_completed")
