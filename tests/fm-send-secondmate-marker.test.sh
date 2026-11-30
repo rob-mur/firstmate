@@ -114,7 +114,7 @@ test_secondmate_target_is_marked() {
     *) fail "secondmate send: the recorded steer should be marker+corr+text"$'\n'"--- bytes ---"$'\n'"$(printf '%s' "$got" | od -An -c)" ;;
   esac
   case "$got" in
-    *audit\ the\ build) : ;;
+    *"audit the build"$'\n\n'*) : ;;
     *) fail "secondmate send lost the request body"$'\n'"$got" ;;
   esac
   case "$(cat "$log")" in
@@ -150,7 +150,7 @@ test_exact_secondmate_task_id_is_marked() {
   expect_code 0 "$rc" "send of already-marked exact-id content should succeed"
   got=$(record_body "$home/state/domain.inbox/002.msg")
   case "$got" in
-    "${FM_FROMFIRST_MARK}corr=${corr} already routed") : ;;
+    "${FM_FROMFIRST_MARK}corr=${corr} already routed"$'\n\n'"${FM_PENDING_REPLY_FOOTER_LEAD}"*"$corr"*) : ;;
     *) fail "exact secondmate send altered already-correlated content"$'\n'"--- bytes ---"$'\n'"$(printf '%s' "$got" | od -An -tx1)" ;;
   esac
   pass "fm-send: an exact kind=secondmate task id is marked with corr exactly once"
@@ -259,6 +259,7 @@ test_marked_send_preserves_trailing_newlines() {
   corr=$(fm_pending_reply_extract_corr "$(record_body "$home/state/domain.inbox/001.msg")")
   [ -n "$corr" ] || fail "marked send should embed a corr id"
   fm_pending_reply_embed_corr "$payload" "$corr" expected_message
+  fm_pending_reply_append_reply_command "$expected_message" "$corr" expected_message
   expected="$dir/expected.body"
   actual="$dir/actual.body"
   printf '%s' "$expected_message" > "$expected"
@@ -266,6 +267,43 @@ test_marked_send_preserves_trailing_newlines() {
   cmp -s "$expected" "$actual" \
     || fail "the marked record did not preserve trailing newline bytes exactly"
   pass "fm-send: marked secondmate payload preserves trailing newline bytes in its record"
+}
+
+test_marked_send_ends_with_its_own_reply_command() {
+  local dir fb log home rc body corr
+  dir="$TMP_ROOT/sm-reply-command"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home sm-reply-command)
+  fm_write_secondmate_meta "$home/state/domain.meta" "$home" "sess:fm-domain"
+  run_send "$fb" "$home" "$log" "domain" "audit the build"; rc=$?
+  expect_code 0 "$rc" "marked send should succeed"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-pending-reply-lib.sh"
+  body=$(record_body "$home/state/domain.inbox/001.msg")
+  corr=$(fm_pending_reply_extract_corr "$body")
+  [ -n "$corr" ] || fail "marked send should embed a corr id"
+  case "$body" in
+    *$'audit the build\n\n'"${FM_PENDING_REPLY_FOOTER_LEAD}bin/fm-secondmate-report.sh done $corr \"<your answer>\""*) : ;;
+    *) fail "marked request should end with the reply command carrying its own corr; got: $body" ;;
+  esac
+  pass "fm-send: a marked request ends with the ready-to-run reply command for its own corr"
+}
+
+test_reply_command_footer_is_replaced_not_stacked() {
+  local once twice other
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-pending-reply-lib.sh"
+  fm_pending_reply_append_reply_command "do it" 0123456789abcdef once
+  fm_pending_reply_append_reply_command "$once" 0123456789abcdef twice
+  [ "$once" = "$twice" ] || fail "re-appending the same corr footer must be idempotent"
+  fm_pending_reply_append_reply_command "$once" fedcba9876543210 other
+  case "$other" in
+    *0123456789abcdef*) fail "a replaced footer must not keep the stale corr: $other" ;;
+  esac
+  [ "$other" = "do it"$'\n\n'"${FM_PENDING_REPLY_FOOTER_LEAD}bin/fm-secondmate-report.sh done fedcba9876543210 \"<your answer>\" - use needs-decision, blocked or failed in place of done when that fits." ] \
+    || fail "footer for a new corr should replace the old one exactly; got: $other"
+  fm_pending_reply_append_reply_command "do it" not-a-corr other && fail "a malformed corr must be refused"
+  pass "fm-pending-reply: the reply-command footer is replaced, never stacked, and refuses a malformed corr"
 }
 
 test_secondmate_target_is_marked
@@ -276,3 +314,5 @@ test_key_path_is_not_marked
 test_marker_is_label_plus_invisible_separator
 test_marker_transformation_is_idempotent
 test_marked_send_preserves_trailing_newlines
+test_marked_send_ends_with_its_own_reply_command
+test_reply_command_footer_is_replaced_not_stacked
