@@ -33,4 +33,6 @@ A rest lasts at most 24 hours; declare a new one if the pause must continue.
 
 A mate's own watcher also wakes it for standing work on a back-off, and its turn-end guard asks for (a), (b), or (c) before it stops ([`docs/configuration.md`](../../../../docs/configuration.md#standing-work-wakes-in-the-mate-home)); the steers above are for when that self-wake has not moved it.
 
+A posture that applies to the whole fleet - the captain is away or winding down, a usage limit cleared, every mate pauses after its current task - is published once with `bin/fm-captain-posture.sh`, not steered to each mate; each mate reads it at its next wake, and the script's header owns which mates still get a steer.
+
 A pause with no end date is a posture change: edit the registry route to `posture: routed` and run `bin/fm-config-push.sh`.

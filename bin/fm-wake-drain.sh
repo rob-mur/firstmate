@@ -4,7 +4,7 @@
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
 # newer branch outcome, OPEN DECISIONS, captain-call record divergence, the
-# board's held-back or Broken CARDS TO FIX, and on
+# board's held-back or Broken CARDS TO FIX, a new or cleared CAPTAIN POSTURE, and on
 # a supervision-host home the supervision session's new and unprocessed
 # outcomes (BRANCH OUTCOMES), then assert liveness.
 #
@@ -940,6 +940,56 @@ print_cards_to_fix_section() {
   printf '  re-post each as a clean keyed decision: bin/fm-captain-hold.sh hold <task> --reason "<question?>" with --option <value>=<label> (repeatable) or --free-text, and --link <url|page:id> or --no-link; for a worker status question, steer the worker to re-raise it as needs-decision [key=<key>] with a question; the next board build shows it once it passes.\n'
 }
 
+# CAPTAIN POSTURE: the captain's fleet-wide posture published once by the
+# parent home (bin/fm-captain-posture.sh owns the record and its kinds) instead
+# of steered into every second mate. A home bound to a parent over a local
+# route (bin/fm-secondmate-parent-lib.sh) reads the parent's record, any other
+# home its own. The section prints once per posture generation, in full when
+# FM_OPEN_DECISIONS_FULL=1 (session start), and once when the posture is
+# cleared; state/.captain-posture-presented records the generation last
+# printed, written only after the bytes reached stdout.
+print_captain_posture_section() {
+  local record="$STATE/captain-posture" seen="$STATE/.captain-posture-presented"
+  local line generation='' set_epoch='' kind='' text='' last='' when
+  [ "$ACTOR" = main ] || return 0
+  if [ -f "$FM_HOME/.fm-secondmate-parent" ]; then
+    # shellcheck source=bin/fm-secondmate-parent-lib.sh
+    . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh" 2>/dev/null || return 0
+    if fm_secondmate_parent_record_parse "$FM_HOME/.fm-secondmate-parent" 2>/dev/null \
+      && [ "$FM_SECONDMATE_PARENT_ROUTE" = local ]; then
+      record="$FM_SECONDMATE_PARENT_HOME/state/captain-posture"
+    fi
+  fi
+  [ -f "$seen" ] && last=$(cat "$seen" 2>/dev/null)
+  if [ -f "$record" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        generation=*) generation=${line#generation=} ;;
+        set_epoch=*) set_epoch=${line#set_epoch=} ;;
+        kind=*) kind=${line#kind=} ;;
+        text=*) text=${line#text=} ;;
+      esac
+    done < "$record"
+  fi
+  if [ -z "$generation" ]; then
+    [ -n "$last" ] || return 0
+    printf 'CAPTAIN POSTURE: cleared - no posture is in force now.\n' || return 0
+    rm -f -- "$seen"
+    return 0
+  fi
+  [ "$generation" != "$last" ] || [ "${FM_OPEN_DECISIONS_FULL:-0}" = 1 ] || return 0
+  when=$(date -u -d "@$set_epoch" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$set_epoch" +%Y-%m-%dT%H:%MZ 2>/dev/null || printf '%s' "$set_epoch")
+  fm_cap_line_var "CAPTAIN POSTURE ($kind, set $when): $text" 2000
+  printf '%s\n' "$FM_LINE_CAP_LINE" || return 0
+  case "$kind" in
+    restrict) printf '  this posture limits work: apply it to your own and your workers'"'"' work now; it needs no reply.\n' ;;
+    *) printf '  for information: change nothing unless it names your work; it needs no reply.\n' ;;
+  esac
+  if ! { printf '%s\n' "$generation" > "$seen.tmp.$$" && mv -f -- "$seen.tmp.$$" "$seen"; }; then
+    rm -f -- "$seen.tmp.$$"
+  fi
+}
+
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
   local lock_rc holder_pid
@@ -1183,6 +1233,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   DRAIN_LOCK_HELD=false
   (print_status_presentation) || true
   print_cards_to_fix_section || true
+  print_captain_posture_section || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
@@ -1206,6 +1257,7 @@ if [ "$ACTOR" = main ]; then
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
     print_cards_to_fix_section || true
+    print_captain_posture_section || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
@@ -1274,6 +1326,7 @@ DRAIN_LOCK_HELD=false
 
 (print_status_presentation "$RAW_ROWS") || true
 print_cards_to_fix_section || true
+print_captain_posture_section || true
 [ "$ACTOR" != main ] || FM_DATA_OVERRIDE="${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$SCRIPT_DIR/fm-board-priority.sh" digest 2>/dev/null || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
 assert_watcher_liveness
