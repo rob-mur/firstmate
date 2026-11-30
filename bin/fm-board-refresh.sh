@@ -143,13 +143,21 @@
 # FM_BOARD_REFRESH_NOTIFY_TIMEOUT seconds (default 20) with its outcome ignored.
 # state/.board-refresh.failure-notified marks the episode as told; the next
 # rebuilt board clears it, so the next failure is news again.
-# Each rebuilt board also tells a routed board-keeper, the same bounded way, when
-# its Captain's Call set (the `key` of each `captains_call` card in the built
-# board data, the `data:` file build prints, so a card build held back into
-# cards to fix or dropped as landed never counts) differs from the set saved in state/.board-refresh.calls: one message naming
-# the keys that joined and left. An unchanged set sends nothing; with no saved
-# set (the first rebuild) every key has joined. The set is saved after the send
-# is attempted, and only while a board-keeper is routed.
+# Each rebuilt board also saves its Captain's Call set (the `key` of each
+# `captains_call` card in the built board data, the `data:` file build prints,
+# so a card build held back into cards to fix or dropped as landed never counts)
+# in state/.board-refresh.calls-now, and tells a routed board-keeper, the same
+# bounded way, when that set differs from the set it was last sent, saved in
+# state/.board-refresh.calls: one message naming the net keys that joined and
+# left since that send. A set that matches the last one sent sends nothing; with
+# no sent set (the first rebuild) every key has joined. Because the set flaps, a
+# send waits until at least FM_BOARD_REFRESH_CALL_WINDOW seconds (default 1800)
+# have passed since the last one (the mtime of state/.board-refresh.calls), so a
+# key that joins and leaves inside the window is never sent at all. A difference
+# still waiting is never dropped: every pass that reaches a rebuild or one of the
+# two change-check skips above checks it again, so it goes out on the first such
+# pass after the window. The sent set is saved after the send is attempted, and
+# both sets only while a board-keeper is routed.
 # Each rebuilt board also sends every card fault build merged from the bearings
 # Broken verdicts (bin/fm-bearings-board.sh, BROKEN VERDICTS FROM BEARINGS), and
 # every card build itself held back into `cards_to_fix` or listed in
@@ -182,6 +190,7 @@ LAVISH_DIR="$STATE/.board-refresh.lavish-dir"
 LOG="$STATE/.board-refresh.log"
 NOTIFIED="$STATE/.board-refresh.failure-notified"
 CALLS="$STATE/.board-refresh.calls"
+CALLS_NOW="$STATE/.board-refresh.calls-now"
 BROKEN_SENT="$STATE/.board-refresh.broken-sent"
 REFUSED="$STATE/.board-refresh.refused.json"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -191,6 +200,7 @@ MIN_INTERVAL="${FM_BOARD_REFRESH_MIN_INTERVAL:-60}"
 MAX_AGE="${FM_BOARD_REFRESH_MAX_AGE:-300}"
 LOCK_TTL="${FM_BOARD_REFRESH_LOCK_TTL:-300}"
 NOTIFY_TIMEOUT="${FM_BOARD_REFRESH_NOTIFY_TIMEOUT:-20}"
+CALL_WINDOW="${FM_BOARD_REFRESH_CALL_WINDOW:-1800}"
 VERDICTS_TIMEOUT="${FM_BOARD_REFRESH_VERDICTS_TIMEOUT:-60}"
 VERDICTS_COMMAND="$CONFIG/board-verdicts-command"
 VERDICTS_FAILED="$STATE/.board-refresh.verdicts-failed"
@@ -339,20 +349,35 @@ log_failure() {
 The bearings board build is failing."
 }
 
-# After a rebuild, tell board-keeper which Captain's Call keys joined and left
-# since the last set it was told (see header). It reads the built board data,
-# not the payload, because build moves a card that does not state its decision
-# out of Captain's Call into cards to fix, which the captain cannot answer.
+# After a rebuild, save its Captain's Call keys and tell board-keeper what changed
+# (see header). It reads the built board data, not the payload, because build
+# moves a card that does not state its decision out of Captain's Call into cards
+# to fix, which the captain cannot answer.
 notify_call_change() {  # <built board data file>
-  local keys old joined left data
+  local keys data
   board_keeper_routed || return 0
   [ -f "$1" ] || return 0
   data=$(built_board_data "$1") || return 0
   keys=$(printf '%s\n' "$data" | jq -r '.captains_call[]?.key // empty' 2>/dev/null | LC_ALL=C sort -u) \
     || return 0
+  if ! { printf '%s\n' "$keys" >"$CALLS_NOW.tmp" && mv "$CALLS_NOW.tmp" "$CALLS_NOW"; } 2>/dev/null; then
+    rm -f "$CALLS_NOW.tmp"
+    return 0
+  fi
+  flush_call_change
+}
+
+# Tell board-keeper the net Captain's Call change since the last set it was sent,
+# once the window since that send has passed (see header).
+flush_call_change() {
+  local keys old joined left
+  [ -f "$CALLS_NOW" ] || return 0
+  board_keeper_routed || return 0
+  keys=$(cat "$CALLS_NOW" 2>/dev/null) || return 0
   if [ -f "$CALLS" ]; then
     old=$(cat "$CALLS" 2>/dev/null) || return 0
     [ "$old" != "$keys" ] || return 0
+    older_than "$CALLS" "$CALL_WINDOW" || return 0
   else
     old=
   fi
@@ -577,6 +602,7 @@ refresh_once() {
   inputs=$(input_signature 2>/dev/null) || inputs=
   if [ "$FORCE" != 1 ] && inputs_unchanged "$inputs"; then
     log_skip "skipped: no input changed since the last pass"
+    flush_call_change
     return 0
   fi
   : >"$STAMP"
@@ -594,6 +620,7 @@ refresh_once() {
   if [ "$FORCE" != 1 ] && [ -f "$SUM" ] && [ "$(cat "$SUM")" = "$sum" ]; then
     rm -f "$tmp"
     log_skip "skipped: the board data has not changed"
+    flush_call_change
     return 0
   fi
   printf '%s\n' "$sum" >"$SUM"
