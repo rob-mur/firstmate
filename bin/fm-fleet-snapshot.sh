@@ -1651,8 +1651,11 @@ summary_backfill_local_holds() {  # <summary-file> <home>
 # status-raised decisions_open row is re-checked against the child's own status
 # log in that home with the same status_open_decisions fold the parent status
 # log uses, and a row whose key that fold no longer holds open is dropped from
-# the private selected copy (counts.decisions_open follows). A row whose log is
-# missing or unreadable stays as published; nothing is ever added.
+# the private selected copy (counts.decisions_open follows). A row whose child
+# has no live state/<id>.meta in a readable home has closed since the summary was
+# published (teardown removes the record and may archive the log), so it holds
+# nothing open and is dropped too. A row of a live child whose log is missing or
+# unreadable stays as published; nothing is ever added.
 summary_drop_resolved_local_decisions() {  # <summary-file> <home>
   local summary=$1 home=$2 ids id log open_json='{}' keys filled
   ids=$(jq -r '[(.decisions_open // [])[] | select(.source == "status") | .id | strings]
@@ -1660,6 +1663,10 @@ summary_drop_resolved_local_decisions() {  # <summary-file> <home>
   [ -n "$ids" ] || return 0
   while IFS= read -r id; do
     case "$id" in ''|.*|*/*) continue ;; esac
+    if [ -d "$home/state" ] && [ ! -f "$home/state/$id.meta" ] && [ ! -L "$home/state/$id.meta" ]; then
+      open_json=$(jq -c --arg id "$id" '. + {($id): []}' <<<"$open_json") || return 0
+      continue
+    fi
     log="$home/state/$id.status"
     [ -f "$log" ] && [ ! -L "$log" ] && [ -r "$log" ] || continue
     summary_file_oversized "$log" && continue
