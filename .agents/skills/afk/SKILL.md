@@ -46,6 +46,8 @@ No `/back` is needed. The first genuine message is the return signal:
 
 - A message that is none of the internal forms below, and **not** starting with `/afk` -> the captain is back.
   Run `bin/fm-afk-return.sh` before acting on the message that brought the captain back, then read `references/return.md` for the brief, the catch-up gate, and what waits until it clears.
+  The exception is a captain message that says the captain is still away, such as "I'm still away but ...": stay away and handle it under the recorded away words.
+  On Claude, `bin/fm-afk-prompt-hook.sh` adds a reminder to each such message so this decision survives a context compaction; it only asks and never ends away mode.
 - A message **with** the current operational prefix (`FM_OPERATIONAL_PREFIX`, U+2063 INVISIBLE SEPARATOR followed by `FIRSTMATE_OP: `), or a legacy bare `FM_INJECT_MARK` daemon escalation -> stay away and process it.
 - A message that is exactly the record-backed operational doorbell (`: Firstmate operational input waiting: read '<path>' ...`) -> run `bin/fm-operational-input.sh open '<path>'`; when it succeeds, stay away and process the escalation it prints.
   When it fails, the doorbell is not Firstmate's, so treat the message like any other unmarked message.
