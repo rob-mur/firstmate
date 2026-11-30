@@ -179,11 +179,13 @@
 # (`captains_call`, then the build's own held-back cards, then the verdicts in
 # file order; cards carry no time, so this stands for the oldest), and files
 # each other one in `cards_to_fix` with problem "duplicate of <kept key>:
-# answer there", taking it out of `captains_call`. The one exception is a
-# held task's own echo: when the kept card is the held-task card, a card keyed
-# by that home's `captain-hold-<task>-N` (the parent-channel line
-# bin/fm-captain-hold.sh publishes for the hold, as a verdict or status key)
-# is that same call, so build drops it silently instead of filing it.
+# answer there", taking it out of `captains_call`. Two exceptions apply when
+# the kept card is the held-task card. A status card keyed by that home's
+# `captain-hold-<task>-N` (the parent-channel line bin/fm-captain-hold.sh
+# publishes for the hold) is that same call's echo, so build drops it silently
+# instead of filing it. A bearings verdict keyed that way is bearings' fault
+# report on the held card, not a second card, so build keeps it as that card's
+# fault row, unchanged.
 #
 # The validator's reservation scope must equal the adapter's reconcile
 # classification scope, which is all card types because the captured payload
@@ -710,6 +712,7 @@ mark_duplicate_cards() {  # (payload on stdin)
       | group_by([.ref.home, .ref.id]) | map(select(length > 1))
       | map(sort_by([.where == "fix", .i]) | (map(select(.held))[0] // .[0]) as $kept
             | .[] | select(. != $kept)
+            | select(($kept.held and .ref.hold == true and .home != null) | not)
             | {where, key, kept: $kept.key, echo: ($kept.held and .ref.hold == true)}) ) as $dups
     | ($dups | map(select(.echo)) | map({(.where + "\t" + .key): true}) | add // {}) as $echo
     | ($dups | map(select(.echo | not)) | map(select(.where == "call")) | map({(.key): .kept}) | add // {}) as $call
