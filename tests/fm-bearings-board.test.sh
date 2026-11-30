@@ -1435,6 +1435,46 @@ test_the_check_names_a_decision_card_with_no_recommendation() {
   pass "the check names a decision card with two or more options and no recommendation, and only that card"
 }
 
+# A question with a "?" inside a single-quoted span ('Ship? Yes') is one
+# question: the real payload builder heads its card with the whole question and
+# the check passes it, while a heading that leaves a quote open is named
+# "unbalanced quote". An apostrophe (don't, captain's, the PRs', '90s) is never
+# an open quote, and a closed quote with a "?" inside is not a second question.
+test_the_check_reads_quoted_question_marks_and_names_an_unbalanced_quote() {
+  local data out rc line
+  line="Should a one-option question like 'Ship? Yes' get a yes and no card, or only its one option?"
+  set +e
+  out=$(bash -c '. "$1/bin/fm-bearings-card-check-lib.sh"; fm_bearings_status_decision_problem bearings bearings-single-option-card "$2"' _ "$ROOT" "$line")
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "the bounce check named a question with a quoted '?' (rc=$rc): $out"
+  set +e
+  out=$(bash -c '. "$1/bin/fm-bearings-card-check-lib.sh"; fm_bearings_status_decision_problem bearings open-quote "$2"' _ "$ROOT" "Should a one-option question like 'Ship get a yes and no card?")
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "the bounce check passed a question with an unbalanced quote (rc=$rc): $out"
+  assert_contains "$out" "unbalanced quote" "the bounce check did not name the unbalanced quote: $out"
+
+  data="$TMP_ROOT/quoted-cards.json"
+  jq -n 'def card($k; $q): {key: $k, type: "decision", question: $q, links: [{url: "https://x.example/1"}],
+                           options: [{value: "yes", label: "Yes"}, {value: "no", label: "No"}]};
+    {captains_call: [
+      card("cut"; "Should a one-option question like \u0027Ship?"),
+      card("double"; "Should I run \"make test now?"),
+      card("tick"; "Should I run `make test now?"),
+      card("apostrophes"; "Should the captain\u0027s PR merge once the PRs\u0027 checks pass, since we don\u0027t wait for the \u002790s rule?"),
+      card("closed"; "Should a one-option question like \u0027Ship? Yes\u0027 offer \"yes?\" and `no?`?")]}' > "$data"
+  out=$(bash -c '. "$1/bin/fm-bearings-card-check-lib.sh"; fm_bearings_undecided_cards "$2"' _ "$ROOT" "$data") \
+    || fail "the check failed: $out"
+  assert_equals "cut|double|tick" "$(printf '%s\n' "$out" | sed 's/:.*//' | paste -sd '|' -)" \
+    "the check did not name exactly the open-quote cards: $out"
+  assert_contains "$out" "cut: unbalanced quote (\"Should a one-option question like 'Ship?\" opens a ' quote" \
+    "the check did not name the defect heading's open quote: $out"
+  assert_contains "$out" "double: unbalanced quote" "the check did not name an open double quote: $out"
+  assert_contains "$out" "tick: unbalanced quote" "the check did not name an open backtick: $out"
+  pass "the check reads a quoted '?' as part of its question and names an unbalanced quote, never an apostrophe"
+}
+
 # The bearings board files a card it judges Broken in state/board-broken.json
 # (see BROKEN VERDICTS FROM BEARINGS in bin/fm-bearings-board.sh). Build merges
 # each fresh verdict into cards_to_fix with its reason and owning home, once per
@@ -2471,6 +2511,7 @@ test_a_page_its_task_status_names_links_the_hold_card
 test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_the_check_names_a_decision_card_with_no_recommendation
+test_the_check_reads_quoted_question_marks_and_names_an_unbalanced_quote
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
 test_build_marks_a_second_card_for_one_decision_as_a_duplicate

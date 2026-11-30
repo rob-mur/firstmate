@@ -54,7 +54,8 @@
 # would print its options twice, so it is named: its owner re-posts it without
 # the list in the reason. A single "a)" in ordinary prose is no list.
 # A card asks one question in its heading - its first prompt (`question`, else
-# `decide`), else its title: a heading with two or more `?` (urls aside) or an
+# `decide`), else its title: a heading with two or more `?` (urls and quoted
+# spans, as sentences in bin/fm-bearings-question-lib.sh reads them, aside) or an
 # inline numbered list of calls, "(1) ... (2) ..." or "1) ... 2) ..." running
 # 1, 2, ... in order, names the card, since those sub-questions belong in its
 # options or its body. A reason body may still list numbered calls under one
@@ -66,6 +67,11 @@
 # ends in the bare stub of its asking clause, a modal and its subject alone after
 # a clause break (", should the captain?"), its choices taken out into the
 # options. Such a card is held back, not reworded.
+# A heading that leaves a quote open - a straight or curly double quote, a
+# backtick, or a single quote that opens a word ('Ship?) with no close
+# (unbalanced_quote in bin/fm-bearings-question-lib.sh) - names the card too,
+# unless it already names it as cut short; an apostrophe (don't, captain's,
+# the PRs', '90s) is never an open quote.
 # A card also lists each link once: two spellings of its `links` urls and
 # `pr_url` that differ only by trailing slashes, or one url repeated within
 # `links`, name the card. A `#fragment` makes a different link (a comment on an
@@ -130,7 +136,7 @@
 # (a heading that is only the default "Captain call from <home>" title is a
 # missing `question heading`, page-backed cards included),
 # `options given twice (...)`, `heading carries several calls (...)`,
-# `heading cut short (...)`, `background ends in a dangling fragment (...)`,
+# `heading cut short (...)`, `unbalanced quote (...)`, `background ends in a dangling fragment (...)`,
 # `duplicate link (<url> ...)` and/or
 # `names <url>, already merged|closed, and asks to review or merge it`
 # (from the link states fm_bearings_card_link_states printed) and/or
@@ -324,10 +330,10 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
       ) as $missing
     | ((.options | length) > 0
        and ((.about // "") | strings | option_parse_by("inline-letter")) != null) as $twice
-    # The heading is the first prompt, else the title. Urls are dropped so a `?` in a
-    # query string is not counted as a question.
+    # The heading is the first prompt, else the title. Urls and quoted spans are
+    # dropped so a `?` in a query string or a quote is not counted as a question.
     | ((($prompts[0] // (.title | text)) | gsub("https?://[^[:space:]]+"; "")) as $head
-       | ([ $head | match("[?]"; "g") ] | length) as $q
+       | ([ $head | gsub(quote_span; "") | match("[?]"; "g") ] | length) as $q
        | ([ $head | match("(?<![[:alnum:]])[(]?(?<n>[1-9])[)]"; "g") | .captures[0].string | tonumber ]
           | . as $n | [ range(0; length) | select($n[.] == . + 1) ]
           | until(length == 0 or (.[-1] == length - 1); .[:-1]) | length) as $calls
@@ -340,6 +346,9 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | (((.context.reason // .about // "") | strings | contains("…")) as $source_cut
        | [$prompts[0] // (.title | text)] | map(select(contains("…") and ($source_cut | not)))[0]
        // null) as $cut
+    | (if $cut == null then ($prompts[0] // (.title | text)) as $h | ($h | unbalanced_quote)
+          | if . == null then null else {mark: ., heading: $h} end
+       else null end) as $open_quote
     # An about line whose choices were cut away can be left as the bare stub
     # of the asking clause ("..., should the captain?"): a modal and its
     # subject alone after a clause break, with nothing left to decide.
@@ -349,6 +358,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | [ (if ($missing | length) > 0 then "missing \($missing | join(", "))" else empty end),
         (if $packed != null then "heading carries several calls (it asks \($packed): ask one question there and put the sub-questions in the options or the body)" else empty end),
         (if $cut != null then "heading cut short (\"\($cut | if length > 80 then .[:79] + "…" else . end)\" is not the complete question the line asks: re-post with one short asking sentence first)" else empty end),
+        (if $open_quote != null then "unbalanced quote (\"\($open_quote.heading | if length > 80 then .[:79] + "…" else . end)\" opens a \($open_quote.mark) quote it never closes: re-post with the quote closed)" else empty end),
         (if $dangling then "background ends in a dangling fragment (\"\((.about | gsub("[[:space:]]+$"; "") | [match("[^,;:]*$")][0].string | sub("^[[:space:]]+"; "")))\" lost its choices: re-post with the question as its own sentence before the choices)" else empty end),
         (if $twice then "options given twice (the background lists lettered a) b) choices as well as the card options: re-post without the list in the reason)" else empty end),
         ($dups[] | "duplicate link (\(.) is listed more than once: keep one)"),
