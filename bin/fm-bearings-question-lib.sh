@@ -2,8 +2,9 @@
 # Shared "is this a question or a wait, and what can the captain answer" rule.
 # Usage: . bin/fm-bearings-question-lib.sh; splice "$FM_BEARINGS_QUESTION_JQ_DEFS"
 # ahead of a jq program, then call `is_wait($row)`, `is_announcement($row)`,
-# `is_review($row)`, `is_merge_ask($row)`, `default_options($row)`, `option_parse` and
-# `recover_options`.
+# `is_review($row)`, `is_merge_ask($row)`, `default_options($row)`, `option_parse`,
+# `recover_options`, `sentences`, `quote_span`, `unbalanced_quote` and
+# `asking_sentence`.
 #
 # ONE OWNER for the board's question rules. The bearings snapshot decides which
 # non-live holds still reach the board as questions, and the board payload
@@ -41,7 +42,7 @@
 #
 # is_merge_ask($row): a row whose question is whether to merge its PRs/MRs, so
 # their merge or close settles it (bin/fm-bearings-board-payload.sh). It is a
-# review row (is_review); an asking sentence that says merge, or approve with a
+# review row (is_review); an asking sentence (asking_sentence) that says merge, or approve with a
 # PR, MR, pull request, merge request, or pulls/merge_requests URL; a reason
 # with no question mark that opens a sentence with merge (as is_action reads
 # it); or a recorded or listed option whose label opens with merge. Any other
@@ -58,8 +59,26 @@
 # sentence ends at "." or "?" before a space or the end of the text, and at "!"
 # only before a space and a capital or at the end of the text, but
 # never at the "." of an abbreviation - e.g., i.e., etc. or vs. (any case) -
-# nor inside a quoted string (straight or curly quotes) or a backtick code span, so a
-# shell argument such as -var="a. b" stays in its sentence.
+# nor inside a quoted span (quote_span), so a shell argument such as
+# -var="a. b" or a quoted 'Ship? Yes' stays in its sentence.
+#
+# quote_span: the regex of one quoted span - a straight or curly double-quoted
+# string, a backtick code span, or a single-quoted span. A single quote opens a
+# span only after a non-letter and before a non-space, and closes one only
+# after a non-space and before a non-letter; inside, it may only sit between
+# two letters. So an apostrophe (don't, captain's, the PRs', '90s) never opens
+# or closes a span, and a span never reaches across one.
+#
+# unbalanced_quote: the first quote mark a text leaves open once its quote_span
+# spans are taken out - a straight or curly double quote, a backtick, or a
+# single quote before a letter after a non-letter ('Ship?) - else null. An
+# apostrophe never counts: one between letters, after a letter (the PRs'), or
+# before a digit ('90s) or a common elision ('tis, 'em, 'til, 'n') is not an
+# open quote.
+#
+# asking_sentence: the sentence that asks - the first of sentences that ends
+# in "?", without that "?", so a "?" inside a quoted span never ends it; a text
+# with none is read up to its first "?" and its last sentence there taken.
 #
 # option_parse: a reason that lists its own options, split into {lead, options,
 # tail} - lead is the text before the first option, tail the text after the
@@ -142,17 +161,29 @@
 #      yes-or-no go-ahead and becomes approve and decline.
 # The done and not-done values are the captain's report, recorded as the
 # answer text; neither sets a close mode, so neither reads as a release.
-# The asking sentence is the last sentence (sentences) before the first question mark.
+# The asking sentence is asking_sentence.
 # The board's `build` appends the standard reconcile choice after these, and a
 # payload never authors it.
 # shellcheck disable=SC2016  # jq program text, not shell expansion
 FM_BEARINGS_QUESTION_JQ_DEFS='
+  def quote_span:
+    # A single-quoted span opens after a non-letter and closes before one, and
+    # takes in only apostrophes between letters (don\u0027t), so an apostrophe
+    # (captain\u0027s, the PRs\u0027) never opens or closes one.
+    "\"[^\"\n]*\"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`"
+    + "|(?<![[:alnum:]])\u0027(?=[^[:space:]\u0027])(?:[^\u0027\n]|(?<=[[:alnum:]])\u0027(?=[[:alnum:]]))*(?<![[:space:]])\u0027(?![[:alnum:]])";
   def sentences:
     # A quoted string or a backtick code span is one piece: a ".", "?" or "!"
-    # inside it never ends the sentence (-var="a. b", `x. y`).
+    # inside it never ends the sentence (-var="a. b", `x. y`, \u0027Ship? Yes\u0027).
     # A "!" ends one only before a capital or the end ("prefix ! to do?").
-    "\"[^\"\n]*\"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`" as $span
+    quote_span as $span
     | [ scan("(?:" + $span + "|[^[:space:]])(?:" + $span + "|.)*?(?:(?:[?]|(?<!\\b[eE]\\.g)(?<!\\b[iI]\\.e)(?<!\\b[eE]tc)(?<!\\b[vV]s)\\.)(?=[[:space:]]|$)|!(?=[[:space:]]+[A-Z]|[[:space:]]*$)|$)") ];
+  def unbalanced_quote:
+    [ gsub(quote_span; "")
+      | match("[\"\u201c\u201d`]|(?<![[:alnum:]])\u0027(?=[[:alpha:]])(?!(?i:tis|twas|em|til|cause|n|round)(?![[:alnum:]]))"; "g").string ][0];
+  def asking_sentence:
+    ([ sentences[] | select(test("[?]$")) ][0] | if . == null then null else .[:-1] end)
+    // ((split("?")[0] // "") | sentences | (last // ""));
   def clean_reason:
     tostring
     | gsub("(?<![^[:space:]])corr=[0-9a-f]+(?:[[:space:]]+|$)"; "")
@@ -393,7 +424,7 @@ FM_BEARINGS_QUESTION_JQ_DEFS='
     action_led("dismiss|merge|run|re-?run|log[[:space:]]?in(to)?|sign[[:space:]]?in(to)?|re-?auth(enticate)?|re-?login");
   def is_merge_ask($d):
     (($d.reason_full // $d.reason // $d.question // "") | clean_reason) as $q
-    | ($q | (split("?")[0] // "") | sentences | (last // "")) as $sentence
+    | ($q | asking_sentence) as $sentence
     | is_review($d)
       or (($q | test("\\?")) and ($sentence | test("(^|[^a-z])merge([^a-z-]|$)"; "i")))
       or (($q | test("\\?")) and ($sentence
@@ -404,7 +435,7 @@ FM_BEARINGS_QUESTION_JQ_DEFS='
   def default_options($d):
     (($d.reason_full // $d.reason // $d.question // "") | clean_reason) as $q
     | ($q | option_parse) as $parsed
-    | ($q | (split("?")[0] // "") | sentences | (last // "") | split(": ") | (last // "")
+    | ($q | asking_sentence | split(": ") | (last // "")
        | sub("^[[:space:]]+"; "")) as $sentence
     | ($sentence | (split(" ")[0] // "") | ascii_downcase | gsub("[^a-z]"; "")) as $first
     | [ $sentence | split(" or ")[] ] as $alts
