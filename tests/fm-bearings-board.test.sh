@@ -2315,6 +2315,46 @@ test_build_shows_a_follow_up_call_that_frames_its_mr_as_merged() {
   pass "build shows a follow-up call that frames its merged MR as merged and holds back calls asking to review or merge a merged MR"
 }
 
+# The real case: a call asked "Should the merge refusals for branches behind
+# main be reported as a cd pipeline gap?" and linked the merged PRs it was
+# about. It was held back as asking to merge them, though "merge" there only
+# names the refusals. A question that uses merge as a noun before another
+# noun is not a merge ask; a question that asks to merge a merged PR is still
+# held back.
+test_build_shows_a_call_that_only_names_merge_refusals() {
+  local home data rc out
+  home=$(make_home merge-noun-call)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "${1-} ${2-}" = "api graphql" ] || exit 1
+printf 'state=MERGED\nmerged=true\n'
+SH
+  chmod +x "$home/fakebin/gh"
+  jq '.captains_call += [
+    {"key":"cd-merge-refusals","type":"decision","repo":"cd","title":"cd pipeline gap: refusals behind main",
+     "question":"Should the merge refusals for branches behind main be reported as a cd pipeline gap?",
+     "options":[{"value":"yes","label":"Yes, report it"},{"value":"no","label":"No"}],
+     "links":[{"url":"https://github.com/o/r/pull/1","label":"PR 1 (merged)"},
+              {"url":"https://github.com/o/r/pull/2","label":"PR 2 (merged)"}]},
+    {"key":"merge-pr-1","type":"decision","repo":"cd","title":"Merge PR 1",
+     "question":"Merge https://github.com/o/r/pull/1?",
+     "options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],
+     "links":[{"url":"https://github.com/o/r/pull/1","label":"PR 1"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(FM_BEARINGS_BOARD_PR_TIMEOUT=5 run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a call naming merge refusals stopped the whole board: $out"
+  assert_not_contains "$out" "cd-merge-refusals" "a call that only names merge refusals was held back as a merge ask: $out"
+  assert_contains "$out" "undecided-card: merge-pr-1: names https://github.com/o/r/pull/1, already merged, and asks to review or merge it" \
+    "a call asking to merge a merged PR was not held back: $out"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    ([.cards_to_fix[].key] | sort) == ["merge-pr-1"]
+    and ([.captains_call[] | select(.key == "cd-merge-refusals")] | length) == 1
+  ' >/dev/null || fail "the board did not show the merge-refusals call and hold back only the merge ask: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}')"
+  pass "build shows a call that only names merge refusals and holds back a call asking to merge a merged PR"
+}
+
 # The real case: a profile switch took jq off PATH for a fraction of a second
 # about every 20 minutes, and the board build failed. Here jq vanishes after its
 # first use in the first attempt - the attempt's shell still holds the old path,
@@ -2522,6 +2562,7 @@ test_build_flags_a_card_naming_a_merged_or_closed_mr
 test_build_shows_a_post_merge_call_linking_its_merged_mr
 test_build_shows_a_follow_up_call_about_review_comments_on_a_merged_mr
 test_build_shows_a_follow_up_call_that_frames_its_mr_as_merged
+test_build_shows_a_call_that_only_names_merge_refusals
 test_build_retries_once_when_a_binary_vanishes
 test_build_does_not_retry_an_ordinary_failure
 test_build_flags_a_card_whose_option_marks_were_not_read
