@@ -4,8 +4,8 @@
 # keys in each registered secondmate's parent status log. A call leaves the
 # model only on an explicit act: the captain's answer or release, a deferral
 # date, or the mate resolving that exact key. Each call is a decision or not
-# (a merge ask or review hand-off is not). A settled non-decision - its linked
-# PRs/MRs all finished, or the captain already answered it - leaves the calls for
+# (a merge ask or review hand-off is not). A settled non-decision - the PRs/MRs it is about
+# (not those it only cites) all finished, or the captain already answered it - leaves the calls for
 # the to_close list with its evidence; a decision stays a call.
 # The fixture mirrors the nine calls the live board misfiled on 2026-11-18:
 # main holds fos-merge-19-18-13 and aegis-880-comments, and secondmate keys
@@ -260,6 +260,50 @@ test_held_merge_ask_with_an_open_pr_stays_a_call() {
   out=$(run_calls "$FIXTURE" "$FIXTURE/prs-fos-one-open.tsv") || fail "fm-captain-calls failed"
   expect_where "$out" fos-merge-19-18-13 calls "a held merge ask with one PR still open"
   pass "a held merge ask with any PR still open stays a call"
+}
+
+# A held call is settled only by the PRs/MRs it is about: those its question
+# names and the PR recorded for its task or the work item it gates. A PR it only
+# cites on a hold link line is evidence and settles nothing, even when the
+# question reads as a merge ask.
+test_held_question_citing_only_a_merged_pr_stays_a_call() {
+  local home out pr=https://forgejo.example/rob/bearings-board/pulls/85
+  home=$(make_home cited-evidence)
+  hold "$home" cd-mr-merge-queue-design --title "Design the MR merge queue" \
+    --reason "Should the MR merge queue run per repo or per group?" \
+    --option "repo=Per repo" --option "group=Per group" --link "$pr bearings-board PR 85"
+  printf '%s\tmerged\n' "$pr" > "$home/prs.tsv"
+  out=$(run_calls "$home" "$home/prs.tsv") || fail "fm-captain-calls failed"
+  expect_where "$out" cd-mr-merge-queue-design calls "a held question whose only link is a merged PR"
+  assert_equals "Should the MR merge queue run per repo or per group?" \
+    "$(printf '%s\n' "$out" | jq -r '.calls[] | select(.key == "cd-mr-merge-queue-design") | .question')" \
+    "the call keeps its question"
+  pass "cd-mr-merge-queue-design: a held question citing only a merged PR stays a call"
+}
+
+test_held_merge_ask_settles_by_its_recorded_pr() {
+  local home out pr=https://forgejo.example/rob/widgets/pulls/7 gated=https://forgejo.example/rob/widgets/pulls/8
+  home=$(make_home recorded-pr)
+  hold "$home" ship-widgets-7 --title "Land the widgets fix" --reason "The fix is green. Merge it?" \
+    --option "merge=Merge it" --option "wait=Not yet" --link "$pr PR 7"
+  printf 'id=ship-widgets-7\npr=%s\n' "$pr" > "$home/state/ship-widgets-7.meta"
+  in_home "$home" "$ROOT/bin/fm-tasks-axi.sh" add ship-widgets-8 "Widgets follow-up" >/dev/null \
+    || fail "could not add ship-widgets-8"
+  hold "$home" merge-widgets-8 --title "Land the widgets follow-up" --reason "The follow-up is green. Merge it?" \
+    --gates ship-widgets-8 --option "merge=Merge it" --link "$gated PR 8"
+  printf 'id=ship-widgets-8\npr=%s\n' "$gated" > "$home/state/ship-widgets-8.meta"
+  hold "$home" merge-unrecorded --title "Land an unrecorded PR" --reason "It is green. Merge it?" \
+    --option "merge=Merge it" --link "https://forgejo.example/rob/widgets/pulls/9 PR 9"
+  printf '%s\tmerged\n%s\tmerged\n%s\tmerged\n' "$pr" "$gated" https://forgejo.example/rob/widgets/pulls/9 \
+    > "$home/prs.tsv"
+  out=$(run_calls "$home" "$home/prs.tsv") || fail "fm-captain-calls failed"
+  expect_where "$out" ship-widgets-7 to_close "a held merge ask whose recorded PR merged"
+  assert_equals "$pr merged" \
+    "$(printf '%s\n' "$out" | jq -r '.to_close[] | select(.key == "ship-widgets-7") | [.evidence.prs[] | "\(.url) \(.state)"] | join(",")')" \
+    "the evidence names the recorded PR"
+  expect_where "$out" merge-widgets-8 to_close "a held merge ask whose gated work item's PR merged"
+  expect_where "$out" merge-unrecorded calls "a merge ask whose merged PR is only a hold link"
+  pass "a held merge ask settles by the PR recorded for its task or gated work item, not by a link alone"
 }
 
 test_open_decision_stays_a_call_after_its_mr_merges() {
@@ -894,6 +938,8 @@ fm_test_run \
   test_settled_secondmate_merge_ask_goes_to_close \
   test_answered_non_decision_goes_to_close \
   test_held_merge_ask_with_an_open_pr_stays_a_call \
+  test_held_question_citing_only_a_merged_pr_stays_a_call \
+  test_held_merge_ask_settles_by_its_recorded_pr \
   test_open_decision_stays_a_call_after_its_mr_merges \
   test_merge_request_noun_is_not_a_merge_ask \
   test_answered_hold_is_dropped \
