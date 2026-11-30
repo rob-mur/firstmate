@@ -40,6 +40,11 @@
 #      caps at 120 characters without splitting one under any caller locale
 #  20. The correlation id falls back to sha256sum or shasum when openssl is
 #      absent, and prints nothing when neither hashing tool is available
+#  21. A turn observed while the request, or its recovery repost, is still
+#      untaken in the mate's local inbox never counts as completion, so a
+#      rate-limited or stopped mate is not nagged before it read the request;
+#      once taken, a turn that ends without the token is still nagged, and a
+#      remote mate or an unrelated unread record never gates
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -137,6 +142,21 @@ latest_record_body() {  # <home> <task>
   rec=$(find "$1/state/$2.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | sort | tail -1)
   [ -n "$rec" ] || return 1
   bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$rec"
+}
+
+# Enqueue <text> into <task>'s local inbox through the production writer.
+inbox_enqueue() {  # <state> <task> <text>
+  bash -c '. "$1"; fm_task_inbox_write "$2" "$3" "$4" >/dev/null' _ \
+    "$ROOT/bin/fm-task-inbox-lib.sh" "$1" "$2" "$3"
+}
+
+# The mate's own take: print and acknowledge every pending record.
+inbox_take() {  # <state> <task>
+  "$ROOT/bin/fm-task-inbox-take.sh" "$1/$2.inbox" >/dev/null
+}
+
+turn_completed_of() {  # <state> <corr> <request|recovery>
+  fm_pending_reply_get "$(fm_pending_reply_path "$1" "$2")" "$3_turn_completed_epoch"
 }
 
 # --- tests ------------------------------------------------------------------
@@ -2068,6 +2088,91 @@ test_escalated_undelivered_correlation_stays_retryable() {
   pass "an escalated correlation stays retryable only while undelivered"
 }
 
+test_untaken_request_defers_turn_completion() {
+  local home state corr hook_log sm_home
+  home=$(setup_parent untaken)
+  state="$home/state"
+  sm_home="$home/sm"
+  mkdir -p "$sm_home/state"
+  hook_log="$TMP_ROOT/untaken-hook.log"
+  : > "$hook_log"
+  # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
+  # shellcheck disable=SC2329
+  recovery_hook() { printf '%s\n' "$2" >> "$hook_log"; }
+  export -f recovery_hook
+  # shellcheck disable=SC2031
+  export FM_PENDING_REPLY_SEND_HOOK='recovery_hook'
+  # shellcheck disable=SC2031
+  export FM_PENDING_REPLY_NOW=9400
+
+  corr=$(fm_pending_reply_create "$home" "$state" "hibit" "untaken request")
+  fm_write_secondmate_meta "$state/hibit.meta" "$sm_home" "sess:fm-hibit"
+  inbox_enqueue "$state" hibit "[fm-from-firstmate] corr=$corr check the ledger"
+  inbox_enqueue "$state" hibit "[fm-from-firstmate] corr=0123456789abcdef other request"
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  # A rate-limited or stopped mate reads idle, or busy on other work, while
+  # the request is still untaken: neither is this request's turn.
+  fm_pending_reply_tick_one "$state" "$corr" busy "$sm_home"
+  fm_pending_reply_tick_one "$state" "$corr" idle "$sm_home"
+  # shellcheck disable=SC2031
+  export FM_PENDING_REPLY_NOW=99999
+  fm_pending_reply_tick_one "$state" "$corr" idle "$sm_home"
+  [ -z "$(turn_completed_of "$state" "$corr" request)" ] \
+    || fail "an idle mate that has not taken the request must not complete its turn"
+  [ "$(phase_of "$state" "$corr")" = awaiting_report ] \
+    || fail "no repost before the take, got $(phase_of "$state" "$corr")"
+  [ ! -s "$hook_log" ] || fail "no repost may be sent before the take"
+
+  # The mate takes the request and its turn ends without the token.
+  inbox_take "$state" hibit
+  fm_pending_reply_tick_one "$state" "$corr" idle "$sm_home"
+  [ "$(turn_completed_of "$state" "$corr" request)" = 99999 ] \
+    || fail "the turn after the take must complete"
+  [ "$(phase_of "$state" "$corr")" = recovery_sent ] \
+    || fail "a mate that read the request and answered without the token is nagged, got $(phase_of "$state" "$corr")"
+
+  # The repost itself is gated the same way until it is taken.
+  inbox_enqueue "$state" hibit "$(head -1 "$hook_log")"
+  fm_pending_reply_tick_one "$state" "$corr" busy "$sm_home"
+  fm_pending_reply_tick_one "$state" "$corr" idle "$sm_home"
+  [ -z "$(turn_completed_of "$state" "$corr" recovery)" ] \
+    || fail "an untaken repost must not complete the recovery turn"
+  [ "$(phase_of "$state" "$corr")" = recovery_sent ] \
+    || fail "no escalation before the repost is taken, got $(phase_of "$state" "$corr")"
+  inbox_take "$state" hibit
+  fm_pending_reply_tick_one "$state" "$corr" idle "$sm_home"
+  [ "$(phase_of "$state" "$corr")" = escalated ] \
+    || fail "a taken repost answered without the token escalates, got $(phase_of "$state" "$corr")"
+  pass "an untaken request or repost defers turn completion; after the take a miss is still nagged"
+}
+
+test_untaken_gate_ignores_remote_and_unrelated_records() {
+  local home state corr sm_home
+  home=$(setup_parent untaken-scope)
+  state="$home/state"
+  sm_home="$home/sm"
+  mkdir -p "$sm_home/state"
+  # shellcheck disable=SC2031
+  export FM_PENDING_REPLY_NOW=9500
+  corr=$(fm_pending_reply_create "$home" "$state" "hibit" "unrelated unread")
+  fm_write_secondmate_meta "$state/hibit.meta" "$sm_home" "sess:fm-hibit"
+  inbox_enqueue "$state" hibit "[fm-from-firstmate] corr=0123456789abcdef other request"
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  fm_pending_reply_observe_busy "$state" "$corr" idle
+  [ -n "$(turn_completed_of "$state" "$corr" request)" ] \
+    || fail "an unread record for another correlation must not gate this one"
+
+  corr=$(fm_pending_reply_create "$home" "$state" "remotemate" "remote request")
+  fm_write_secondmate_meta "$state/remotemate.meta" "$sm_home" "sess:fm-remotemate"
+  printf 'remote_host=example\n' >> "$state/remotemate.meta"
+  inbox_enqueue "$state" remotemate "[fm-from-firstmate] corr=$corr remote request"
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  fm_pending_reply_observe_busy "$state" "$corr" idle
+  [ -n "$(turn_completed_of "$state" "$corr" request)" ] \
+    || fail "a remote mate's inbox is not local evidence and must not gate"
+  pass "the untaken gate ignores remote mates and unrelated unread records"
+}
+
 test_same_kind_escalation_reopens_after_operator_close() {
   (
     local dir fb log home state corr status blocked open
@@ -2525,5 +2630,7 @@ test_routine_resolution_appends_no_parent_line
 test_escalation_close_note_carries_child_result
 test_hand_written_reply_and_forged_note_read_unknown
 test_new_id_falls_back_without_openssl
+test_untaken_request_defers_turn_completion
+test_untaken_gate_ignores_remote_and_unrelated_records
 
 printf 'ok - all pending-reply tests passed\n'
