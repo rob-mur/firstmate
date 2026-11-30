@@ -2629,6 +2629,29 @@ needs-decision [key=captain-hold-cd-930-members-key-2] [at=1795107988]: captain 
 EOF
 )
 
+# A "?" inside a single-quoted span ('Ship? Yes') does not end the question,
+# so the card keeps the whole question rather than stopping at "'Ship?". An
+# apostrophe (captain's, the PRs', don't) never opens such a span, so a question
+# with apostrophes still ends at its own "?".
+test_a_quoted_question_mark_does_not_cut_the_question() {
+  local card q
+  q="Should a one-option question like 'Ship? Yes' get a yes and no card, or only its one option?"
+  card=$(real_line_card quoted-qmark bearings-single-option-card "needs-decision [key=default] [at=1796000000]: $q")
+  assert_equals "$q" "$(jq -r '.question // ""' <<<"$card")" "the card did not keep the whole quoted question: $card"
+  jq -e '.title | endswith("Ship?") | not' <<<"$card" >/dev/null \
+    || fail "the card title stops at the quoted question mark: $card"
+  card=$(real_line_card quoted-qmark-short bearings-single-option-card "needs-decision [key=default] [at=1796000000]: Is 'Ship? Yes' one option?")
+  assert_equals "Is 'Ship? Yes' one option?" "$(jq -r '.title' <<<"$card")" \
+    "the card title stops at the quoted question mark: $card"
+  card=$(real_line_card apostrophes bearings-apostrophes \
+    "needs-decision [key=default] [at=1796000000]: Should the captain's PR merge? The PRs' checks are green, and we don't wait.")
+  assert_equals "Should the captain's PR merge?" "$(jq -r '.title' <<<"$card")" \
+    "an apostrophe changed where the question ends: $card"
+  assert_equals "yes|no" "$(jq -r '[.options[].value] | join("|")' <<<"$card")" \
+    "an apostrophe changed the question's choices: $card"
+  pass "a quoted question mark stays inside its question, and apostrophes leave the question as it was"
+}
+
 # An about keeps a quoted shell command whole and never drops the guard sentence
 # after it, on a worker's status line and on a secondmate's hold alike; a
 # sentence end inside a quoted argument or a code span is no cut point either.
@@ -3024,6 +3047,7 @@ fm_test_run \
   test_a_reason_ending_on_a_youtrack_link_keeps_it_as_a_link \
   test_equals_options_and_trailing_links_and_paths_leave_the_about \
   test_an_apply_guard_after_a_quoted_shell_command_stays_in_the_about \
+  test_a_quoted_question_mark_does_not_cut_the_question \
   test_option_x_colon_marks_are_the_card_options \
   test_option_x_parenthesised_recommendation_marks_are_the_card_options \
   test_inline_letter_equals_options_are_the_card_options \
