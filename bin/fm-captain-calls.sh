@@ -75,18 +75,26 @@
 # "(a, recommended)" tag, is the recommend too. The marker and any leading
 # "(a)" or "(a, recommended)" tag leave the label.
 #
-# Settled: a call that is not a decision and is already settled - every linked
-# PR/MR merged or closed, or the captain already answered it - is not a call.
-# It is listed in to_close[] with the evidence that settled it, so main can
+# Settled: a call that is not a decision and is already settled - every PR/MR
+# it is about merged or closed, or the captain already answered it - is not a call.
+# The PRs/MRs a call is about are those its question names (a main hold's
+# reason; a mate key's held-row reason and status note; a worker key's note)
+# and the PR recorded for its task (the last "pr=" line of state/<task>.meta),
+# or, for a main hold, for the work item on its "Captain hold gates:" line. A
+# PR/MR named only on a hold link line or in the row title is cited evidence:
+# it never settles a call, and a call about no PR/MR is not settled by PR state.
+# It is listed in to_close[] with the evidence that settled it (evidence.prs
+# lists the PRs/MRs it is about with their states), so main can
 # close it (a main hold with bin/fm-captain-hold.sh reconcile close and that
 # evidence; a secondmate key by asking the mate to resolve it). It is never
 # dropped silently, and this script never closes anything. A decision stays in
 # calls[] even when its PRs/MRs have finished: only the captain says it is moot.
 #
 # Linked PRs/MRs: every GitHub, GitLab or Forgejo PR/MR URL a call names (its
-# question, its hold links, its backlog row) is looked up live, read-only, in
-# parallel, each lookup bounded by FM_CAPTAIN_CALLS_PR_TIMEOUT seconds
-# (default 5), at most FM_CAPTAIN_CALLS_PR_MAX URLs (default 32). A URL is
+# question, its hold links, its backlog row, the PR recorded for it) is looked
+# up live, read-only, in parallel, each lookup bounded by
+# FM_CAPTAIN_CALLS_PR_TIMEOUT seconds (default 5), at most
+# FM_CAPTAIN_CALLS_PR_MAX URLs (default 32). A URL is
 # matched whole, never by a word inside it. A failed or slow lookup reads
 # "unknown", so the call is not settled by it and stays in calls[].
 # FM_CAPTAIN_CALLS_PR_CHECK=0 turns the lookups off. FM_CAPTAIN_CALLS_PR_STATES
@@ -143,8 +151,9 @@ home's live workers. Read-only.
 
   calls[]     open calls, each marked decision true or false
   to_close[]  settled calls that are not decisions, with the evidence that
-              settled them (linked PRs/MRs all merged or closed, or already
-              answered) and how main closes them; nothing is closed here
+              settled them (the PRs/MRs each is about all merged or closed,
+              or already answered) and how main closes them; nothing is
+              closed here
   skipped[]   deferred holds and answered decision keys not yet closed
   with_firstmate[]  secondmate keys that reply to, or wait on, a marked
               request from main (a corr token): not captain calls
@@ -243,6 +252,7 @@ jq -R -n '
                    | {value: .v, label: ((.l // .v) | gsub("^\\s+|\\s+$"; ""))}],
          links: [$header[] | capture("^Captain hold link:[[:space:]]*(?<t>[^[:space:]]+)(?:[[:space:]]+(?<l>.*))?$")?
                  | {url: .t, label: ((.l // "") | gsub("^\\s+|\\s+$"; ""))}],
+         gates: ([$header[] | capture("^Captain hold gates:[[:space:]]*(?<v>[^[:space:]]+)")? | .v][0] // null),
          free_text: any($header[]; test("^Captain hold free text:[[:space:]]*yes$")),
          no_link: any($header[]; test("^Captain hold no link:[[:space:]]*yes$"))}]}
 ' < "$1" | fm_hold_reason_decode_stream json
@@ -387,6 +397,21 @@ MATE_JSON=$(mate_rows | jq -R -n '
    | {home: .[0], worker: (.[1] == "worker"), remote: (.[1] == "1"), kind: .[2], answered: .[3], key: .[4],
       opened: .[5], keyed: (.[6] == "1"), corr: .[7], note: (.[8:] | join("\t"))}]')
 
+# The PR recorded for each live task of this home: the last "pr=" line of its
+# state/<task>.meta record, as {"<task>": "<url>"}.
+recorded_prs() {
+  local f id pr
+  for f in "$STATE"/*.meta; do
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    pr=$(grep '^pr=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-)
+    [ -n "$pr" ] || continue
+    id=${f##*/}
+    printf '%s\t%s\n' "${id%.meta}" "$pr"
+  done | jq -R -n '[inputs | split("\t") | select(length >= 2) | {key: .[0], value: .[1]}] | from_entries'
+}
+RECORDED_JSON=$(recorded_prs) || RECORDED_JSON='{}'
+[ -n "$RECORDED_JSON" ] || RECORDED_JSON='{}'
+
 # --- assemble the calls before the PR lookups --------------------------------
 # A call is a decision unless the shared board question rules read it as a
 # merge ask or a review hand-off. They read the question with every URL taken
@@ -394,10 +419,11 @@ MATE_JSON=$(mate_rows | jq -R -n '
 # (".../-/merge_requests/880") or the noun "merge request" never makes a merge ask.
 # shellcheck disable=SC2016  # jq program text.
 CALLS_JSON=$(jq -n --argjson main "$MAIN_JSON" --argjson mates "$MATE_JSON" --argjson until "$UNTIL_JSON" \
-  --argjson mate_holds "$MATE_HOLDS_JSON" --argjson note_max "$FM_PARENT_CHANNEL_NOTE_MAX" \
+  --argjson mate_holds "$MATE_HOLDS_JSON" --argjson recorded "$RECORDED_JSON" --argjson note_max "$FM_PARENT_CHANNEL_NOTE_MAX" \
   --arg today "$TODAY" --arg pr_re "$PR_URL_RE" "$FM_BEARINGS_QUESTION_JQ_DEFS"'
   def urls_in: [scan("https?://[^[:space:]<>\"()]+") | sub("[.,;:?!]+$"; "")];
   def pr_urls_in: [.[] | select(test("^" + $pr_re + "$"))] | unique;
+  def recorded_pr($t): if $t == null then [] else [$recorded[$t] // empty] end;
   def strip_urls: gsub("<?https?://[^[:space:]<>\"()]+>?"; "");
   def iso($epoch): if ($epoch | test("^[0-9]+$")) then ($epoch | tonumber | todate) else null end;
   def classify:
@@ -446,6 +472,7 @@ CALLS_JSON=$(jq -n --argjson main "$MAIN_JSON" --argjson mates "$MATE_JSON" --ar
         links: ([.links[] | {url, label}] + ([(.hold_reason | urls_in[]), (.rest | urls_in[])]
                           | map({url: ., label: ""}))
                 | unique_by(.url)),
+        about: ([(.hold_reason | urls_in[])] + recorded_pr(.id) + recorded_pr(.gates)),
         blocked_by, hold_until, raised_at: .hold_set, cut_short: false}
      | inline_options | recommended_option | evidence_report | classify]) as $holds
   | ([$mates[] | select(.kind == "call" and .worker)
@@ -453,6 +480,7 @@ CALLS_JSON=$(jq -n --argjson main "$MAIN_JSON" --argjson mates "$MATE_JSON" --ar
         decision_key: .key, title: .home, repo: null,
         question: .note, options: [], free_text: true, no_link: false,
         links: ([.note | urls_in[]] | unique | map({url: ., label: ""})),
+        about: ([.note | urls_in[]] + recorded_pr(.home)),
         blocked_by: [], hold_until: null, raised_at: iso(.opened), answered, cut_short: false}
      | inline_options | recommended_option | evidence_report | classify]) as $worker_calls
   | ([$mates[] | select(.kind == "call" and (.worker | not))
@@ -472,6 +500,7 @@ CALLS_JSON=$(jq -n --argjson main "$MAIN_JSON" --argjson mates "$MATE_JSON" --ar
         links: ([($row.links // [])[] | {url, label}]
                 + ([(($row.hold_reason // "") | urls_in[]), (.note | urls_in[])] | map({url: ., label: ""}))
                 | unique_by(.url)),
+        about: [(($row.hold_reason // "") | urls_in[]), (.note | urls_in[])],
         blocked_by: [],
         hold_until: (if $h == null then null
                      else ([$until[] | select(.mate == $mate and .task == $h.t) | .until][0] // null) end),
@@ -512,7 +541,7 @@ CALLS_JSON=$(jq -n --argjson main "$MAIN_JSON" --argjson mates "$MATE_JSON" --ar
              + [$worker_calls[], $mate_calls[]
                 | select(.answered == "" and (deferred | not) and (on_held_task | not) and (shadowed | not))
                 | del(.answered, .keyed)])
-           | map(. + {pr_urls: ([.links[].url] | pr_urls_in)}),
+           | map(. + {about: (.about | pr_urls_in)} | . + {pr_urls: ([.links[].url] + .about | pr_urls_in)}),
      answered: [$worker_calls[], $mate_calls[] | select(.answered != "") | del(.keyed)],
      skipped: ([$holds[], ($mate_calls[] | select(.answered == "")) | select(deferred)
                 | {key, home, task, title, question, why: ("deferred until " + .hold_until)}]
@@ -593,7 +622,7 @@ fi
 # shellcheck disable=SC2016  # jq program text.
 printf '%s\n' "$CALLS_JSON" | jq --argjson states "$PR_STATES" --arg check "$PR_CHECK" \
   --arg now "$NOW" --arg today "$TODAY" --arg home "$FM_HOME" '
-  def finished: (.prs | length) > 0 and all(.prs[]; .state == "merged" or .state == "closed");
+  def finished: (.about | length) > 0 and all(.about[]; .state == "merged" or .state == "closed");
   def close_with:
     if .source == "main-hold"
     then "bin/fm-captain-hold.sh reconcile close " + .task + " --evidence-file <file holding evidence.text>"
@@ -601,19 +630,21 @@ printf '%s\n' "$CALLS_JSON" | jq --argjson states "$PR_STATES" --arg check "$PR_
     then "steer " + .task + " to resolve [key=" + .decision_key + "] with evidence.text"
     else "ask " + .home + " to resolve [key=" + .decision_key + "] with evidence.text" end;
   def closer: if .source == "main-worker" then .task else .home end;
-  def to_close($by; $text): . + {evidence: {settled_by: $by, prs, text: $text}} | . + {close_with: close_with};
-  [.calls[] | . + {prs: [.pr_urls[] | {url: ., state: ($states[.] // "unknown")}]} | del(.pr_urls)] as $all
-  | [.answered[] | . + {prs: []}] as $answered
+  def to_close($by; $text): . + {evidence: {settled_by: $by, prs: .about, text: $text}} | . + {close_with: close_with};
+  def stated: [.[] | {url: ., state: ($states[.] // "unknown")}];
+  [.calls[] | . + {prs: (.pr_urls | stated), about: (.about | stated)} | del(.pr_urls)] as $all
+  | [.answered[] | . + {prs: [], about: []}] as $answered
   | {schema: "fm-captain-calls.v1", generated: $now, home: $home, today: $today, pr_check: $check,
-     calls: [$all[] | select(.decision or (finished | not))],
+     calls: [$all[] | select(.decision or (finished | not)) | del(.about)],
      to_close: ([$all[] | select((.decision | not) and finished)
                  | to_close("every linked PR/MR merged or closed";
-                     "Not a decision and already settled: every linked PR/MR is merged or closed ("
-                     + ([.prs[] | .url + " " + .state] | join(", ")) + "), checked " + $now + ".")]
+                     "Not a decision and already settled: every PR/MR it is about is merged or closed ("
+                     + ([.about[] | .url + " " + .state] | join(", ")) + "), checked " + $now + ".")
+                 | del(.about)]
                + [$answered[] | select(.decision | not)
                   | to_close("answered by the captain in " + .answered;
                       "Not a decision and already settled: the captain answered it in " + .answered + ".")
-                  | del(.answered)]),
+                  | del(.answered, .about)]),
      skipped: (.skipped
                + [$answered[] | select(.decision)
                   | {key, home, task, why: ("answered by the captain in " + .answered + "; waiting for " + closer + " to close it")}]),
