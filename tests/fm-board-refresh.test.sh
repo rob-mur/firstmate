@@ -924,6 +924,12 @@ last_send() {  # <home>
   awk '/^--$/ { last = cur; cur = ""; next } { cur = cur $0 "\n" } END { printf "%s", last }' "$1/sends"
 }
 
+# Age the last Captain's Call send past the default window, as if the last
+# message board-keeper was sent went out an hour ago.
+age_last_call_send() {  # <home>
+  fm_touch_epoch $(($(date +%s) - 3600)) "$1/state/.board-refresh.calls"
+}
+
 # The JSON the open board was last built from.
 extract_board_data() {  # <home>
   sed -e '1s/^window\.FM_BEARINGS_BOARD_DATA = //' -e '$s/;$//' "$1/.lavish/bearings-board.data.js"
@@ -989,6 +995,7 @@ test_a_captain_call_change_tells_board_keeper_once() {
   notify_refresh "$home" || fail "the unchanged rebuild failed"
   assert_equals "1" "$(sends "$home")" "an unchanged Captain's Call sent a message"
   set_calls "$home" call-b call-c
+  age_last_call_send "$home"
   notify_refresh "$home" || fail "the changed rebuild failed"
   assert_equals "2" "$(sends "$home")" "a changed Captain's Call did not send exactly one message"
   msg=$(last_send "$home")
@@ -997,6 +1004,67 @@ test_a_captain_call_change_tells_board_keeper_once() {
   notify_refresh "$home" || fail "the second unchanged rebuild failed"
   assert_equals "2" "$(sends "$home")" "an unchanged Captain's Call after a change sent a message"
   pass "a rebuild tells board-keeper once when the Captain's Call changes and never when it does not"
+}
+
+test_a_call_flap_inside_the_window_sends_nothing() {
+  local home
+  home=$(make_notify_home calls-flap 1)
+  set_calls "$home" call-a call-b
+  notify_refresh "$home" || fail "the first rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  assert_equals "1" "$(sends "$home")" "the first rebuild did not send exactly one message"
+  set_calls "$home" call-a call-b call-c
+  notify_refresh "$home" || fail "the rebuild with call-c failed"
+  assert_equals "1" "$(sends "$home")" "a change inside the window was sent at once"
+  set_calls "$home" call-a call-b
+  notify_refresh "$home" || fail "the rebuild without call-c failed"
+  age_last_call_send "$home"
+  notify_refresh "$home" || fail "the rebuild after the window failed"
+  assert_equals "1" "$(sends "$home")" "a key that joined and left inside the window was sent"
+  pass "a Captain's Call key that joins and leaves inside the window sends nothing"
+}
+
+test_a_net_call_change_after_the_window_sends_one_message_with_only_the_net_keys() {
+  local home msg
+  home=$(make_notify_home calls-net 1)
+  set_calls "$home" call-a call-b
+  notify_refresh "$home" || fail "the first rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  set_calls "$home" call-a call-c call-d
+  notify_refresh "$home" || fail "the first changed rebuild failed"
+  set_calls "$home" call-a call-c
+  notify_refresh "$home" || fail "the second changed rebuild failed"
+  assert_equals "1" "$(sends "$home")" "a change inside the window was sent at once"
+  age_last_call_send "$home"
+  notify_refresh "$home" || fail "the rebuild after the window failed"
+  assert_equals "2" "$(sends "$home")" "the net change after the window did not send exactly one message"
+  msg=$(last_send "$home")
+  grep -qx 'Joined: call-c' <<<"$msg" || fail "the message does not name only the net key that joined: $msg"
+  grep -qx 'Left: call-b' <<<"$msg" || fail "the message does not name only the net key that left: $msg"
+  notify_refresh "$home" || fail "the rebuild after the send failed"
+  assert_equals "2" "$(sends "$home")" "a change already sent was sent again"
+  pass "a net Captain's Call change after the window sends one message naming only the net keys"
+}
+
+# A change that waits for the window must still go out when no later rebuild
+# comes: a pass that skips because nothing moved still sends it.
+test_a_pending_call_change_survives_until_the_window_passes() {
+  local home msg
+  home=$(make_notify_home calls-pending 1)
+  set_calls "$home" call-a
+  notify_refresh "$home" || fail "the first rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  set_calls "$home" call-a call-b
+  notify_refresh "$home" || fail "the changed rebuild failed"
+  notify_refresh "$home" || fail "the rebuild inside the window failed"
+  assert_equals "1" "$(sends "$home")" "a change inside the window was sent at once"
+  age_last_call_send "$home"
+  FM_BOARD_REFRESH_PAYLOAD="$home/flaky-payload" FM_BOARD_REFRESH_SEND="$home/send-stub" \
+    in_home "$home" "$REFRESH" || fail "the unforced pass failed"
+  tail -n 1 "$home/state/.board-refresh.log" | grep -q 'skipped:' \
+    || fail "the unforced pass did not skip: $(tail -3 "$home/state/.board-refresh.log")"
+  assert_equals "2" "$(sends "$home")" "the change waiting for the window was lost on a skipped pass"
+  msg=$(last_send "$home")
+  grep -qx 'Joined: call-b' <<<"$msg" || fail "the waiting change does not name the key that joined: $msg"
+  grep -qx 'Left: none' <<<"$msg" || fail "the waiting change names keys that left: $msg"
+  pass "a Captain's Call change waiting for the window survives later passes and goes out after it"
 }
 
 # The real case: main held mr870-ali-fixes and aegis-app-4132 with their choices
@@ -1455,6 +1523,9 @@ fm_test_run \
   test_no_notice_without_a_board_keeper_route \
   test_a_failing_send_never_changes_the_build_result \
   test_a_captain_call_change_tells_board_keeper_once \
+  test_a_call_flap_inside_the_window_sends_nothing \
+  test_a_net_call_change_after_the_window_sends_one_message_with_only_the_net_keys \
+  test_a_pending_call_change_survives_until_the_window_passes \
   test_a_card_held_back_into_cards_to_fix_never_joins \
   test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once \
   test_a_broken_verdict_on_a_held_card_on_captains_call_reaches_its_home_once \
