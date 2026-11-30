@@ -735,6 +735,60 @@ EOF
   ' >/dev/null || fail "the terminal board kept a resolved key: $calls"
   pass "a resolved child key leaves both boards before the summary catches up"
 }
+# Real shape: a second mate's child raised a keyed question, then closed before
+# the mate republished its home summary. Teardown removed the child's record and
+# may archive its status log, while a crew-state-cache entry for it stays behind.
+# The board must not build a card for a closed child; a live child keeps its card.
+test_a_closed_child_leaves_no_card_before_the_summary_catches_up() {
+  local home mate fakebin json t
+  home=$(make_home child-closed)
+  mate="$TMP_ROOT/child-closed-home"
+  write_domain_alpha_fixture "$home" "$mate"
+  mkdir -p "$mate/projects/kept" "$mate/projects/archived" "$mate/projects/open"
+  cat > "$mate/data/backlog.md" <<'EOF'
+## In flight
+- [ ] kept - Closed, log kept (repo: sample) (kind: ship) (since 2026-07-13)
+- [ ] archived - Closed, log archived (repo: sample) (kind: ship) (since 2026-07-13)
+- [ ] open - Still asking (repo: sample) (kind: ship) (since 2026-07-13)
+
+## Queued
+
+## Done
+EOF
+  for t in kept archived open; do
+    fm_write_meta "$mate/state/$t.meta" \
+      "window=firstmate:fm-$t" "worktree=$mate/projects/$t" "project=sample" \
+      "harness=claude" "kind=ship" "mode=no-mistakes"
+    record_claude_state "$mate/state" "$t" idle
+    printf 'needs-decision [key=%s-call]: decide %s?\n' "$t" "$t" > "$mate/state/$t.status"
+  done
+  fakebin=$(make_fakebin "$home")
+  # Publish the mate summary while every child is live and asking.
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    (.decisions_open | any(.[]; .key == "status.domain-alpha.kept.kept-call"))
+    and (.decisions_open | any(.[]; .key == "status.domain-alpha.archived.archived-call"))
+    and (.decisions_open | any(.[]; .key == "status.domain-alpha.open.open-call"))
+  ' >/dev/null || fail "fixture: the open child keys did not reach the board: $json"
+  # Two children close: their records go, one log is archived, and a stale
+  # crew-state-cache entry stays behind. The mate summary is not republished.
+  mkdir -p "$mate/state/crew-state-cache"
+  for t in kept archived; do
+    printf 'stale\n0\nstate: blocked\nblocked\nstatus-log\n%s-call\n' "$t" > "$mate/state/crew-state-cache/$t"
+    rm -f "$mate/state/$t.meta"
+  done
+  rm -f "$mate/state/archived.status"
+  jq -e '[.decisions_open[] | select(.id == "kept" or .id == "archived")] | length == 2' \
+    "$mate/state/home-summary.json" >/dev/null || fail "fixture: the summary was republished"
+  json=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2026-07-11T18:00:00Z \
+    NET_LOG="$home/net.log" "$BEARINGS" --json)
+  printf '%s' "$json" | jq -e '
+    (.decisions_open | any(.[]; (.key // "") | test("kept-call|archived-call")) | not)
+    and (.decisions_open | any(.[]; .key == "status.domain-alpha.open.open-call"))
+  ' >/dev/null || fail "the board kept a closed child card or lost a live one: $json"
+  pass "a closed child leaves no card before the summary catches up"
+}
+
 make_valid_secondmate_home() {  # <id> <home>
   local id=$1 home=$2
   mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects" "$home/bin"
@@ -4941,6 +4995,7 @@ fm_test_run \
   test_structured_child_decision_reaches_captains_call \
   test_a_child_question_past_the_summary_cut_reaches_the_board_whole \
   test_a_resolved_child_key_leaves_both_boards_before_the_summary_catches_up \
+  test_a_closed_child_leaves_no_card_before_the_summary_catches_up \
   test_bad_secondmate_homes_never_revive_parent_work \
   test_oversized_secondmate_summary_stays_strict_unknown \
   test_secondmate_and_child_bounds_are_disclosed \
