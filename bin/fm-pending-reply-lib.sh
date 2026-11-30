@@ -352,6 +352,43 @@ fm_pending_reply_embed_corr() {  # <message> <corr_id> <result-var>
   printf -v "$result_var" '%s' "${FM_FROMFIRST_MARK}${token} ${body}"
 }
 
+# Fixed lead of the reply-command footer; fm_pending_reply_append_reply_command
+# recognizes a footer it wrote earlier by this exact text.
+FM_PENDING_REPLY_FOOTER_LEAD='Reply to the main firstmate (it never reads your chat): '
+
+# The ready-to-run reply command for one correlation. It names only <corr_id>,
+# so a reply built from it can never resolve a different open request.
+fm_pending_reply_reply_command() {  # <corr_id>
+  printf 'bin/fm-secondmate-report.sh done %s "<your answer>"' "$1"
+}
+
+# Append the reply-command footer to an already corr-embedded marked message.
+# Most missed reports were answered in the mate's chat only; ending the request
+# with the exact command that carries its own corr makes the correlated reply
+# the obvious next action. The body's bytes, trailing newlines included, are
+# kept as-is ahead of the footer. A footer this function wrote earlier (for any
+# corr) is replaced, so a resend never stacks footers or keeps a stale corr.
+# Result is assigned to <result-var>.
+fm_pending_reply_append_reply_command() {  # <message> <corr_id> <result-var>
+  local message=$1 corr=$2 result_var=$3 sep=$'\n\n' footer tail
+  [ -n "$result_var" ] || return 2
+  case "$corr" in
+    [a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]) : ;;
+    *) return 2 ;;
+  esac
+  case "$message" in
+    *"${sep}${FM_PENDING_REPLY_FOOTER_LEAD}"*)
+      tail=${message##*"${sep}${FM_PENDING_REPLY_FOOTER_LEAD}"}
+      case "$tail" in
+        *$'\n'*) : ;;
+        *) message=${message%"${sep}${FM_PENDING_REPLY_FOOTER_LEAD}${tail}"} ;;
+      esac
+      ;;
+  esac
+  footer="${FM_PENDING_REPLY_FOOTER_LEAD}$(fm_pending_reply_reply_command "$corr") - use needs-decision, blocked or failed in place of done when that fits."
+  printf -v "$result_var" '%s' "${message}${sep}${footer}"
+}
+
 # Create a durable pending-reply expectation. Prints corr_id on success.
 # Does not deliver anything. Fails if parent paths cannot be prepared.
 fm_pending_reply_create() {  # <parent-home> <state-dir> <task_id> <request-text>
