@@ -1077,6 +1077,38 @@ test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once() 
   pass "a broken card another home holds reaches cards to fix with its reason and home, and that home hears once per version"
 }
 
+# The live case: runner-image held runner-lower-view-design, its held card sat
+# on Captain's Call, and bearings filed it Broken as
+# runner-image.captain-hold-runner-lower-view-design-1. Build folded that
+# verdict away as the hold's own echo, so runner-image was never told. The
+# verdict must reach cards to fix and the owning home once.
+test_a_broken_verdict_on_a_held_card_on_captains_call_reaches_its_home_once() {
+  local home data k=runner-image.captain-hold-runner-lower-view-design-1
+  home=$(make_notify_home broken-held 0)
+  jq -n '{captains_call_extra: [{key: "runner-lower-view-design", type: "decision", repo: "runner-image",
+    title: "Pick the lower view?", decide: "Go with view A?",
+    options: [{value: "a", label: "A", hint: "recommended"}, {value: "b", label: "B"}],
+    links: [{url: "https://example.org/runner-121", label: "Issue"}],
+    context: {task: "runner-image/runner-lower-view-design"}}]}' > "$home/calls.json"
+  jq -n --arg at "$(date -u +%FT%TZ)" --arg k "$k" '{as_of: $at, cards: [
+      {key: $k, reason: "two options lists", owner_home_id: "runner-image", version: "f2d5a9a9842b"}]}' \
+    > "$home/state/board-broken.json"
+  notify_refresh "$home" || fail "the rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
+  data=$(extract_board_data "$home")
+  jq -e --arg k "$k" '([.captains_call[] | select(.key == "runner-lower-view-design")] | length) == 1
+      and [.cards_to_fix[]? | select(.key == $k)]
+        == [{key: $k, task: $k, problem: "two options lists", home: "runner-image", version: "f2d5a9a9842b"}]' \
+    <<<"$data" >/dev/null || fail "the verdict on the held card is not its fault row: $(jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}' <<<"$data")"
+  grep -qxF "$k"$'\t'"$k"$'\ttwo options lists\trunner-image' "$home/state/board-cards-to-fix" \
+    || fail "the home's cards-to-fix record does not name the verdict: $(cat "$home/state/board-cards-to-fix" 2>&1)"
+  assert_equals "1" "$(grep -c "^Card: $k (version f2d5a9a9842b)$" "$home/sends" 2>/dev/null || echo 0)" \
+    "the owning home did not hear about the verdict exactly once"
+  grep -qx 'runner-image' "$home/sends" || fail "the notice did not go to runner-image: $(cat "$home/sends")"
+  notify_refresh "$home" || fail "the second rebuild failed"
+  assert_equals "1" "$(grep -c "^Card: $k " "$home/sends")" "a second rebuild sent the same verdict version again"
+  pass "a broken verdict on a held card on Captain's Call reaches cards to fix and its home once"
+}
+
 card_notices() {  # <home> <key>
   if [ -f "$1/sends" ]; then grep -c "^Card: $2 " "$1/sends"; else echo 0; fi
 }
@@ -1425,6 +1457,7 @@ fm_test_run \
   test_a_captain_call_change_tells_board_keeper_once \
   test_a_card_held_back_into_cards_to_fix_never_joins \
   test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once \
+  test_a_broken_verdict_on_a_held_card_on_captains_call_reaches_its_home_once \
   test_a_card_the_build_holds_back_reaches_its_owning_home_once_per_version \
   test_a_card_with_no_recommendation_stays_on_captains_call_and_its_owner_hears_once \
   test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor \
