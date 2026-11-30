@@ -24,7 +24,7 @@ Load a reference with `cat` through Bash (for example `cat .agents/skills/second
 | `references/backlog-handoff.md` | Moving in-scope queued items to a secondmate, including right after creating and seeding a new one, so existing in-scope main-backlog work is not left behind. |
 | `references/recovery.md` | A secondmate's endpoint is dead, or a live mate needs a new harness, model, or effort. |
 | `references/retirement.md` | The captain or main firstmate explicitly decides to retire a secondmate. |
-| `references/standing-mandate.md` | A mate stopped with standing work, or a standing-work mate must wind down for a while. |
+| `references/standing-mandate.md` | A mate stopped with standing work, a standing-work mate must wind down for a while, or a captain posture applies to every mate. |
 
 ## Hard rules that hold without the references
 
