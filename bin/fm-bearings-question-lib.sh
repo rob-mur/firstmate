@@ -42,7 +42,10 @@
 #
 # is_merge_ask($row): a row whose question is whether to merge its PRs/MRs, so
 # their merge or close settles it (bin/fm-bearings-board-payload.sh). It is a
-# review row (is_review); an asking sentence (asking_sentence) that says merge, or approve with a
+# review row (is_review); an asking sentence (asking_sentence) that says merge
+# (says_merge: merge after a determiner and before another noun, as in "the
+# merge refusals" or "the merge request", only names something and does not
+# count), or approve with a
 # PR, MR, pull request, merge request, or pulls/merge_requests URL; a reason
 # with no question mark that opens a sentence with merge (as is_action reads
 # it); or a recorded or listed option whose label opens with merge. Any other
@@ -422,11 +425,14 @@ FM_BEARINGS_QUESTION_JQ_DEFS='
     test("(^|[.!;:][[:space:]]+)(please[[:space:]]+)?((the[[:space:]]+)?captain[,:]?[[:space:]]+(to[[:space:]]+|must[[:space:]]+|needs?[[:space:]]+to[[:space:]]+|please[[:space:]]+)?)?(" + $verbs + ")([^a-z-]|$)"; "i");
   def is_action:
     action_led("dismiss|merge|run|re-?run|log[[:space:]]?in(to)?|sign[[:space:]]?in(to)?|re-?auth(enticate)?|re-?login");
+  def says_merge:
+    gsub("(?<d>(^|[^a-z])(the|a|an|this|that|these|those|its|their|our|your|each|any|no|every|which|what)[[:space:]]+)merge(?<n>[[:space:]]+(?!(now|today|first|then|too|yet|or|and|it|them|before|after|once|when|if|as|so|but|still|again|anyway|later)([^a-z]|$))[a-z])"; "\(.d)-\(.n)"; "i")
+    | test("(^|[^a-z])merge([^a-z-]|$)"; "i");
   def is_merge_ask($d):
     (($d.reason_full // $d.reason // $d.question // "") | clean_reason) as $q
     | ($q | asking_sentence) as $sentence
     | is_review($d)
-      or (($q | test("\\?")) and ($sentence | test("(^|[^a-z])merge([^a-z-]|$)"; "i")))
+      or (($q | test("\\?")) and ($sentence | says_merge))
       or (($q | test("\\?")) and ($sentence
             | test("(^|[^a-z])approve([^a-z]|$).*((^|[^a-z])(pr|mr|pull request|merge request)([^a-z]|$)|/pulls?/[0-9]|/merge_requests/[0-9])"; "i")))
       or (($q | test("\\?") | not) and ($q | action_led("merge")))
