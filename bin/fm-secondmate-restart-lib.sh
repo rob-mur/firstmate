@@ -27,6 +27,8 @@ _FM_SECONDMATE_RESTART_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_SECONDMATE_RESTART_LIB_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-control-lib.sh disable=SC1091
 . "$_FM_SECONDMATE_RESTART_LIB_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh disable=SC1091
+. "$_FM_SECONDMATE_RESTART_LIB_DIR/fm-busy-lib.sh"
 
 # The persist request the primary sends before it restarts anything. It is the
 # open-record half of /stow and nothing more: a restart needs the state of work
@@ -101,5 +103,60 @@ fm_secondmate_restart_capable() {  # <meta-file>
     return 1
   fi
   FM_SECONDMATE_RESTART_HARNESS=$family
+  return 0
+}
+
+# Decide whether a mate's conversation provably holds nothing the persist
+# request could save, so the restart may skip that model turn. All of these must
+# hold, each read from a durable record rather than the agent:
+#   - the mate is local, so its home's state is readable from here;
+#   - its home records no task (no state/*.meta), so no worker, scout, or ship
+#     lives in its conversation;
+#   - its busy record for the current incarnation says idle, so no turn is
+#     forming anything right now;
+#   - no steer has reached it since that incarnation was armed (no inbox
+#     message, handled or not, newer than state/<id>.busy-gen), so the only
+#     turns it has run are its launch and its own crewless wakes, whose actions
+#     are already durable.
+# Anything unreadable or unproven is a no, so the mate gets the ordinary persist
+# request. On a no, FM_SECONDMATE_RESTART_QUIET_REASON names the first failing
+# condition; on a yes it carries the one-line answer reported for the mate.
+FM_SECONDMATE_RESTART_QUIET_REASON=""
+fm_secondmate_restart_quiet() {  # <state-dir> <id>
+  local state=$1 id=$2 meta home busy gen_file f
+  meta="$state/$id.meta"
+  FM_SECONDMATE_RESTART_QUIET_REASON=""
+  if [ -n "$(fm_meta_get "$meta" remote_host)" ]; then
+    FM_SECONDMATE_RESTART_QUIET_REASON="remote home"
+    return 1
+  fi
+  home=$(fm_meta_get "$meta" home)
+  if [ -z "$home" ] || [ ! -d "$home/state" ]; then
+    FM_SECONDMATE_RESTART_QUIET_REASON="its home state is not readable"
+    return 1
+  fi
+  for f in "$home/state"/*.meta; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      FM_SECONDMATE_RESTART_QUIET_REASON="its home has work under way"
+      return 1
+    fi
+  done
+  if ! busy=$(fm_busy_record_read "$state" "$id"); then
+    FM_SECONDMATE_RESTART_QUIET_REASON="its idle state is not proven ($busy)"
+    return 1
+  fi
+  case "$busy" in
+    "idle "*) ;;
+    *) FM_SECONDMATE_RESTART_QUIET_REASON="it is not idle"; return 1 ;;
+  esac
+  gen_file=$(fm_busy_gen_path "$state" "$id")
+  for f in "$state/$id.inbox"/*.msg "$state/$id.inbox/handled"/*.msg; do
+    [ -e "$f" ] || continue
+    if [ ! "$f" -ot "$gen_file" ]; then
+      FM_SECONDMATE_RESTART_QUIET_REASON="it has been sent a message since it launched"
+      return 1
+    fi
+  done
+  FM_SECONDMATE_RESTART_QUIET_REASON="no open work to write down: its home has nothing under way and it has had no message since launch"
   return 0
 }
