@@ -25,6 +25,9 @@
 #   7. A T3 mate, whose thread keeps its conversation so no replacement can be
 #      launched into it, is routed by both passes to the re-read message on its
 #      thread and never asked to persist for a restart that cannot come.
+#   8. A quiet mate - idle, nothing under way in its home, no message since it
+#      launched - is restarted without the persist request, and any one of those
+#      conditions failing keeps the ordinary persist gate.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1033,6 +1036,67 @@ w = { tokens: [],
   pass "T17 a T3 mate is routed to the re-read message by both passes, never restarted"
 }
 
+# --- T18: a quiet mate restarts without spending a persist turn ---------------
+# make_quiet <case-dir> <id>: the durable state of a mate that launched, ran only
+# its own turns, and is now idle - an armed busy incarnation that says idle.
+make_quiet() {
+  local dir=$1 id=$2 gen=g100.1.1
+  printf '%s\n' "$gen" > "$dir/home/state/$id.busy-gen"
+  printf 'v1 gen=%s seq=3 state=idle source=claude-hook event=stop ts=100\n' "$gen" \
+    > "$dir/home/state/$id.busy-state"
+}
+
+test_quiet_mate_restarts_without_persist() {
+  local dir out rc
+  dir=$(new_case quiet)
+  add_local_mate "$dir" sm1
+  make_quiet "$dir" sm1
+  # A message handled before this incarnation launched is not news to it.
+  mkdir -p "$dir/home/state/sm1.inbox/handled"
+  printf 'old\n' > "$dir/home/state/sm1.inbox/handled/001.msg"
+  touch -d '2000-01-01' "$dir/home/state/sm1.inbox/handled/001.msg"
+  # No answer armed: a persist request would time out and fall back.
+  out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" sm1); rc=$?
+
+  expect_code 0 "$rc" "a quiet mate should restart without being asked"$'\n'"$out"
+  assert_contains "$out" "persist skipped: sm1: no open work to write down" \
+    "the report must say why no persist answer was needed"
+  assert_contains "$out" "restarted: sm1 (claude)" "the quiet mate was not restarted"
+  grep -qx '/exit' "$dir/fake/literal" || fail "the quiet mate's agent was not replaced"
+  assert_no_regex '^: Firstmate instruction waiting: ' "$dir/fake/literal" \
+    "a quiet mate was still sent the persist request"
+  assert_absent "$dir/home/state/pending-replies" "a quiet mate opened a reply expectation"
+  pass "T18 a quiet mate restarts without a persist turn"
+}
+
+# Each condition on its own keeps the persist gate: the mate is asked, and with
+# no answer it is nudged rather than restarted.
+test_unquiet_mate_keeps_persist_gate() {
+  local dir out rc why
+  for why in busy work message unarmed; do
+    dir=$(new_case "unquiet-$why")
+    add_local_mate "$dir" sm1
+    make_quiet "$dir" sm1
+    case "$why" in
+      busy) sed -i 's/state=idle/state=busy/' "$dir/home/state/sm1.busy-state" ;;
+      work) printf 'kind=ship\n' > "$dir/sm1-home/state/task1.meta" ;;
+      message)
+        mkdir -p "$dir/home/state/sm1.inbox/handled"
+        printf 'steer\n' > "$dir/home/state/sm1.inbox/handled/001.msg"
+        touch -d '+1 minute' "$dir/home/state/sm1.inbox/handled/001.msg"
+        ;;
+      unarmed) rm -f "$dir/home/state/sm1.busy-gen" ;;
+    esac
+    out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" sm1); rc=$?
+
+    expect_code 3 "$rc" "a $why mate must keep the persist gate"$'\n'"$out"
+    assert_not_contains "$out" "persist skipped" "a $why mate skipped the persist request"
+    assert_contains "$out" "nudged: sm1:" "a $why mate without an answer must fall back"
+    assert_no_regex '^/exit$' "$dir/fake/literal" "a $why mate was stopped without a persist answer"
+  done
+  pass "T18b busy, working, messaged, or unproven mates keep the persist gate"
+}
+
 test_persist_gates_and_asks_only_for_open_records
 test_persist_precedes_restart
 test_arrived_answer_precedes_deadline_check
@@ -1058,5 +1122,7 @@ test_result_published_while_reaping_is_honored
 test_already_current_mate_restarts_end_to_end
 test_already_current_unprovable_mate_stays_on_the_nudge_path
 test_t3_mate_stays_on_the_nudge_path
+test_quiet_mate_restarts_without_persist
+test_unquiet_mate_keeps_persist_gate
 
 echo "# all fm-secondmate-restart tests passed"

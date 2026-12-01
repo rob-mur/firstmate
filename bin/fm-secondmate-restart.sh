@@ -36,6 +36,12 @@
 #      open loop owned by the ordinary pending-reply recovery ladder, not state
 #      this restart pass may close.
 #
+# A mate whose conversation provably holds nothing to persist skips phase A:
+# fm_secondmate_restart_quiet (bin/fm-secondmate-restart-lib.sh) owns that
+# test, and such a mate is restarted at once with a "persist skipped" line in
+# this report standing in for the answer it would have given. Spending a model
+# turn to hear "nothing to write down" is the cost this avoids.
+#
 # A mate whose persist answer did not arrive or whose runtime cannot prove a
 # restart gets the ordinary re-read nudge and is reported as a nudge, never as a
 # clean reload. Once a relaunch is attempted, any failed or ambiguous result is
@@ -72,7 +78,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 usage() {
-  sed -n '2,65{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,71{s/^# \{0,1\}//;p;}' "$0"
 }
 
 case "${1:-}" in
@@ -131,8 +137,8 @@ done
 [ "${#IDS[@]}" -gt 0 ] || { usage >&2; exit 2; }
 
 # Per-mate pass state, kept as parallel indexed arrays so this stays bash-3.2
-# safe. PLAN is the phase the mate reached: persist-sent, or fallback with the
-# reason already decided.
+# safe. PLAN is the phase the mate reached: persist-sent, restarting (a quiet
+# mate goes straight here), or fallback with the reason already decided.
 PLAN=()
 REASON=()
 CORR=()
@@ -257,9 +263,17 @@ harvest_restarts() {
   done
 }
 
+RESULT_DIR=$(mktemp -d "$STATE/.secondmate-restart.XXXXXX") || {
+  echo "error: could not create restart result directory under $STATE" >&2
+  exit 1
+}
+trap 'rm -rf -- "$RESULT_DIR"' EXIT
+restart_active_count=0
+
 # --- phase A: persist ------------------------------------------------------
 # Every request goes out before any restart, so the fleet persists concurrently
-# and one busy mate delays only itself.
+# and one busy mate delays only itself. A quiet mate has nothing to persist and
+# is restarted here, at the moment its quiet state was read.
 
 i=0
 while [ "$i" -lt "${#IDS[@]}" ]; do
@@ -319,6 +333,13 @@ while [ "$i" -lt "${#IDS[@]}" ]; do
     fi
   fi
 
+  if [ "${PLACEMENT[i]}" = local ] && fm_secondmate_restart_quiet "$STATE" "$id"; then
+    printf 'persist skipped: %s: %s\n' "$id" "$FM_SECONDMATE_RESTART_QUIET_REASON"
+    launch_restart "$i"
+    i=$((i + 1))
+    continue
+  fi
+
   if ! corr=$(fm_pending_reply_create "$FM_HOME" "$STATE" "$id" \
     "$FM_SECONDMATE_PERSIST_REQUEST"); then
     REASON[i]="its answer about the open work cannot be tracked, so a clean reload could not be proven"
@@ -341,16 +362,12 @@ done
 
 # --- phase B: restart ------------------------------------------------------
 
-RESULT_DIR=$(mktemp -d "$STATE/.secondmate-restart.XXXXXX") || {
-  echo "error: could not create restart result directory under $STATE" >&2
-  exit 1
-}
-trap 'rm -rf -- "$RESULT_DIR"' EXIT
 pending_count=0
-restart_active_count=0
 i=0
 while [ "$i" -lt "${#IDS[@]}" ]; do
-  if [ "${PLAN[i]}" = persisted-pending ]; then
+  if [ "${PLAN[i]}" = restarting ]; then
+    :
+  elif [ "${PLAN[i]}" = persisted-pending ]; then
     pending_count=$((pending_count + 1))
   else
     fall_back_to_nudge "${IDS[$i]}" "${REASON[i]}"
