@@ -849,6 +849,45 @@ test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report() {
   pass "build keeps a card whose linked page was rebuilt at its worker's last report"
 }
 
+# A re-held task keeps the page it opened for an earlier hold (its record names
+# the task), but the captain answered that hold after the page was opened: the
+# new card shows only its own two links and is not held back for that page.
+# The same card before any answer still links the page and is held back.
+test_build_drops_an_answered_holds_page_from_a_reheld_card() {
+  local home data out card
+  home=$(make_home reheld-page)
+  data="$home/payload.json"
+  setup_page_with_worker "$home" aegis-db-env-copy-plan aegis-db-env-copy 86400
+  card() {  # <answers-json>
+    write_valid_payload "$data"
+    jq --argjson a "$1" '.captains_call += [{"key":"aegis-db-env-copy","type":"decision","repo":"aegis",
+      "title":"Aegis: copy app schema data between environments",
+      "question":"Review MR 906 on its review page?",
+      "options":[{"value":"done","label":"Reviewed, no comments"},{"value":"comments","label":"I left comments"}],
+      "recommend_value":"done","free_text":true,
+      "links":[{"url":"https://gitlab.example.com/app/aegis/-/merge_requests/906","label":"MR 906"},
+               {"url":"https://gitlab.example.com/app/aegis/-/merge_requests/906/diffs","label":"MR 906 diff"}],
+      "context":({"task":"aegis-db-env-copy"} + (if ($a | length) > 0 then {answers: $a} else {} end))}]' \
+      "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  }
+  card '[{"at":"2026-11-30T11:25:19Z","mode":"released","text":"this card overlaps with the perms one"}]'
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the re-held card did not build: $out"
+  case $out in *undecided-card*aegis-db-env-copy*) fail "the re-held card was held back for its answered hold's page: $out" ;; esac
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    [.captains_call[] | select(.key == "aegis-db-env-copy") | .links | map(.url // ("page:" + .page))]
+      == [["https://gitlab.example.com/app/aegis/-/merge_requests/906",
+           "https://gitlab.example.com/app/aegis/-/merge_requests/906/diffs"]]
+    and ([.cards_to_fix[]? | select(.key == "aegis-db-env-copy")] == [])' >/dev/null \
+    || fail "the re-held card carried its answered hold's page: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{c: [.captains_call[] | {key, links}], fix: .cards_to_fix}')"
+  [ ! -e "$home/state/board-cards-to-fix" ] || ! grep -q aegis-db-env-copy "$home/state/board-cards-to-fix" \
+    || fail "the re-held card left a cards-to-fix record: $(cat "$home/state/board-cards-to-fix")"
+  card '[]'
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the unanswered card did not build: $out"
+  assert_contains "$out" "undecided-card: aegis-db-env-copy: stale page (aegis-db-env-copy-plan" \
+    "a card with no answer since its page opened no longer links that page: $out"
+  pass "build drops the page of an answered hold from a re-held card"
+}
+
 # A page a skill drew straight into its folder (the understand skill's md form
 # writes .lavish/pages/mr885-understand/page.md and session.json there) has no
 # page record, because registration needs a page.html. A card that links it as
@@ -2595,6 +2634,7 @@ test_build_links_a_markdown_only_page_to_its_page_md
 test_build_lists_a_recordless_page_folder_a_card_links
 test_build_flags_a_card_whose_page_missed_its_workers_last_report
 test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report
+test_build_drops_an_answered_holds_page_from_a_reheld_card
 test_build_injects_binds_then_arms
 test_registration_cannot_consume_before_any_origin_binding
 test_build_does_not_bind_or_arm_when_session_start_fails
