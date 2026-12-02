@@ -25,6 +25,14 @@
 #                                        codex-native/<id>. Other efforts retain
 #                                        their adapter's existing policy. Native
 #                                        Codex validates model support at startup.
+#        fm-harness.sh validate-effort-max <effort>
+#                                        Refuse an effort above the one level in
+#                                        config/crew-effort-max (order low < medium <
+#                                        high < xhigh < max < ultra). An absent file
+#                                        means no limit; an unreadable or unknown file
+#                                        value refuses; otherwise an empty, "-", or
+#                                        "default" effort (the harness's own default)
+#                                        is allowed.
 #        fm-harness.sh ancestry [<pid>] print "<strength> <harness>" for the nearest
 #                                        harness process at or above <pid> (default this
 #                                        process), or nothing when the walk finds none.
@@ -692,8 +700,39 @@ validate_native_effort() {
   return 1
 }
 
+# Rank of one shared effort level, or nothing for an unknown value.
+effort_rank() {
+  case "${1:-}" in
+    low) echo 1 ;; medium) echo 2 ;; high) echo 3 ;;
+    xhigh) echo 4 ;; max) echo 5 ;; ultra) echo 6 ;;
+  esac
+}
+
+# config/crew-effort-max is the captain's ceiling on every worker and secondmate
+# launch from this home (docs/configuration.md "Crew effort limit").
+validate_effort_max() {
+  local effort=${1:-} file="$CONFIG/crew-effort-max" cap cap_rank effort_r
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  if ! cap=$(tr -d '[:space:]' < "$file" 2>/dev/null); then
+    echo "error: $file is unreadable, so the effort limit cannot be checked; refusing to launch until it is fixed" >&2
+    return 1
+  fi
+  cap_rank=$(effort_rank "$cap")
+  if [ -z "$cap_rank" ]; then
+    echo "error: $file holds '$cap', not one of low, medium, high, xhigh, max, ultra; refusing to launch until it names one level" >&2
+    return 1
+  fi
+  case "$effort" in ''|-|default) return 0 ;; esac
+  effort_r=$(effort_rank "$effort")
+  if [ -z "$effort_r" ] || [ "$effort_r" -gt "$cap_rank" ]; then
+    echo "error: effort $effort is above the limit $cap set in $file; launch at $cap or lower, or have the captain change that file" >&2
+    return 1
+  fi
+}
+
 case "${1:-}" in
   validate-native-effort) shift; validate_native_effort "$@" ;;
+  validate-effort-max) validate_effort_max "${2:-}" ;;
   ancestry)
     case "${2:-}" in
       ''|*[!0-9]*) [ -z "${2:-}" ] || { echo "error: ancestry takes a numeric pid" >&2; exit 2; } ;;
