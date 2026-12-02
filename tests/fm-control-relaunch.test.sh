@@ -1412,6 +1412,26 @@ test_explicit_model_wins_over_the_recorded_one() {
   pass "fm-control relaunch: explicit model and effort win over the recorded ones"
 }
 
+# config/crew-effort-max caps a relaunch's effort before the running agent is
+# stopped; `--effort default` drops the effort flag and is always allowed.
+test_relaunch_above_crew_effort_max_refuses_before_stop() {
+  local dir out rc
+  dir=$(new_case effort-max rl-effmax)
+  add_ship_task "$dir" rl-effmax claude
+  mkdir -p "$dir/home/config"
+  printf 'medium\n' > "$dir/home/config/crew-effort-max"
+  out=$(run_control "$dir" rl-effmax relaunch --effort high --note "too high"); rc=$?
+  expect_code 1 "$rc" "a relaunch above config/crew-effort-max should refuse"$'\n'"$out"
+  assert_contains "$out" "effort high is above the limit medium set in $dir/home/config/crew-effort-max" \
+    "the relaunch refusal must name the limit file"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  out=$(run_control "$dir" rl-effmax relaunch --effort default --note "back to default"); rc=$?
+  expect_code 0 "$rc" "relaunch --effort default should pass the limit"$'\n'"$out"
+  [ "$(meta_field "$dir" rl-effmax effort)" = default ] || fail "default relaunch should record effort=default"
+  pass "fm-control relaunch: config/crew-effort-max refuses above the limit before stopping and allows --effort default"
+}
+
 test_relaunch_onto_an_unverified_harness_is_refused() {
   local dir out rc
   dir=$(new_case badharness rl8)
@@ -3746,6 +3766,7 @@ test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
+test_relaunch_above_crew_effort_max_refuses_before_stop
 test_relaunch_onto_an_unverified_harness_is_refused
 test_prior_harness_turnend_registry_entry_is_cleared
 test_wiring_removal_failure_refuses_before_replacement_arm

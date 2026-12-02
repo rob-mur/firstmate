@@ -2669,6 +2669,130 @@ test_claude_crew_settings_invalid_refuses_before_endpoint_or_metadata() {
   pass "an invalid config/claude-crew-settings.json refuses before any endpoint or metadata"
 }
 
+# config/crew-effort-max caps the resolved effort of every launch kind and
+# names itself in the refusal; at or below the limit, with no effort, or with
+# no file, spawns are unchanged, and the file reaches a secondmate home.
+test_crew_effort_max_refuses_above_limit_for_every_kind() {
+  local rec id sm out status kind n=0
+  for kind in ship scout secondmate; do
+    n=$((n + 1))
+    id=effort-max-refuse-z$n
+    rec=$(make_spawn_case "effort-max-refuse-$n" claude "$id")
+    read_case_record "$rec"
+    printf 'medium\n' > "$HOME_DIR/config/crew-effort-max"
+    case "$kind" in
+    ship) out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --effort high) ;;
+    scout) out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout --effort xhigh) ;;
+    secondmate)
+      sm="$CASE_DIR/secondmate-home"
+      make_seeded_secondmate_home "$sm" "$id"
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate --effort max)
+      ;;
+    esac
+    status=$?
+    expect_code 1 "$status" "a $kind spawn above config/crew-effort-max must refuse"$'\n'"$out"
+    assert_contains "$out" "above the limit medium set in $HOME_DIR/config/crew-effort-max" \
+      "the $kind refusal must name the limit file"
+    [ ! -s "$LAUNCH_LOG" ] || fail "a refused $kind spawn launched: $(cat "$LAUNCH_LOG")"
+    assert_absent "$HOME_DIR/state/$id.meta" "a refused $kind spawn must write no task record"
+  done
+  pass "config/crew-effort-max refuses ship, scout, and secondmate spawns above the limit"
+}
+
+test_crew_effort_max_refuses_a_dispatch_selected_effort_above_limit() {
+  local rec id out status
+  id="effort-max-dispatch-z1"
+  rec=$(make_spawn_case effort-max-dispatch codex "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" clear codex gpt-5 high
+  printf 'medium\n' > "$HOME_DIR/config/crew-effort-max"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "a dispatch-selected effort above config/crew-effort-max must refuse"$'\n'"$out"
+  assert_contains "$out" "config/crew-effort-max" "the refusal must name the limit file"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a refused dispatch-selected spawn launched"
+  pass "config/crew-effort-max refuses a dispatch profile's effort above the limit"
+}
+
+test_crew_effort_max_refuses_secondmate_pin_above_limit() {
+  local rec id sm out status
+  id="effort-max-pin-z1"
+  rec=$(make_spawn_case effort-max-pin claude "$id")
+  read_case_record "$rec"
+  printf 'claude opus high\n' > "$HOME_DIR/config/secondmate-harness"
+  printf 'medium\n' > "$HOME_DIR/config/crew-effort-max"
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
+  status=$?
+  expect_code 1 "$status" "a secondmate effort pin above config/crew-effort-max must refuse"$'\n'"$out"
+  assert_contains "$out" "effort high is above the limit medium set in $HOME_DIR/config/crew-effort-max" \
+    "the pin refusal must name the limit file"
+  [ ! -s "$LAUNCH_LOG" ] || fail "a refused pinned secondmate spawn launched"
+  pass "config/crew-effort-max refuses a config/secondmate-harness effort pin above the limit"
+}
+
+test_crew_effort_max_allows_at_or_below_limit_and_without_file() {
+  local rec id out status effort limit n=0
+  for limit_effort in medium:medium medium:low medium: none:high; do
+    n=$((n + 1))
+    limit=${limit_effort%%:*}
+    effort=${limit_effort#*:}
+    id=effort-max-allow-z$n
+    rec=$(make_spawn_case "effort-max-allow-$n" claude "$id")
+    read_case_record "$rec"
+    [ "$limit" = none ] || printf '%s\n' "$limit" > "$HOME_DIR/config/crew-effort-max"
+    if [ -n "$effort" ]; then
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --effort "$effort")
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    fi
+    status=$?
+    expect_code 0 "$status" "effort '${effort:-none}' under limit '$limit' should launch"$'\n'"$out"
+    assert_grep "effort=${effort:-default}" "$HOME_DIR/state/$id.meta" "meta should record effort ${effort:-default}"
+    [ -s "$LAUNCH_LOG" ] || fail "effort '${effort:-none}' under limit '$limit' launched nothing"
+  done
+  pass "config/crew-effort-max allows efforts at or below the limit, no effort, and any effort with no file"
+}
+
+test_crew_effort_max_unknown_or_unreadable_value_refuses() {
+  local rec id out status n=0 content
+  for content in 'hihg' '' DIR; do
+    n=$((n + 1))
+    id=effort-max-bad-z$n
+    rec=$(make_spawn_case "effort-max-bad-$n" claude "$id")
+    read_case_record "$rec"
+    if [ "$content" = DIR ]; then
+      mkdir "$HOME_DIR/config/crew-effort-max"
+    else
+      printf '%s\n' "$content" > "$HOME_DIR/config/crew-effort-max"
+    fi
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --effort low)
+    status=$?
+    expect_code 1 "$status" "config/crew-effort-max holding '$content' must refuse"$'\n'"$out"
+    assert_contains "$out" "$HOME_DIR/config/crew-effort-max" "the refusal must name the limit file"
+    [ ! -s "$LAUNCH_LOG" ] || fail "a bad limit file still launched"
+  done
+  pass "an unknown, empty, or unreadable config/crew-effort-max refuses the spawn"
+}
+
+test_crew_effort_max_reaches_secondmate_home() {
+  local rec id sm out status
+  id="effort-max-inherit-z1"
+  rec=$(make_spawn_case effort-max-inherit claude "$id")
+  read_case_record "$rec"
+  printf 'medium\n' > "$HOME_DIR/config/crew-effort-max"
+  sm="$CASE_DIR/secondmate-home"
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate --effort medium)
+  status=$?
+  expect_code 0 "$status" "a secondmate spawn at the limit should succeed"$'\n'"$out"
+  cmp -s "$HOME_DIR/config/crew-effort-max" "$sm/config/crew-effort-max" \
+    || fail "secondmate home did not inherit config/crew-effort-max"
+  pass "config/crew-effort-max reaches a secondmate home"
+}
+
 # config/claude-secondmate-settings.json joins only a secondmate launch,
 # deep-merged over config/claude-session-settings.json: the secondmate file
 # wins a conflicting key, object members keep the session file's other
@@ -3607,6 +3731,12 @@ test_claude_crew_settings_merge_into_crewmate_launch
 test_claude_crew_settings_merge_into_scout_launch
 test_claude_crew_settings_reach_secondmate_home_not_its_launch
 test_claude_crew_settings_invalid_refuses_before_endpoint_or_metadata
+test_crew_effort_max_refuses_above_limit_for_every_kind
+test_crew_effort_max_refuses_a_dispatch_selected_effort_above_limit
+test_crew_effort_max_refuses_secondmate_pin_above_limit
+test_crew_effort_max_allows_at_or_below_limit_and_without_file
+test_crew_effort_max_unknown_or_unreadable_value_refuses
+test_crew_effort_max_reaches_secondmate_home
 test_claude_secondmate_settings_merge_into_secondmate_launch
 test_claude_secondmate_settings_stay_out_of_crewmate_and_scout_launches
 test_claude_secondmate_settings_invalid_refuses_secondmate_launch
