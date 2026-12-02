@@ -1617,6 +1617,11 @@ spawn_remote_secondmate() {
     return 1
     ;;
   esac
+  if ! "$SCRIPT_DIR/fm-harness.sh" validate-effort-max "$effort"; then
+    fm_lock_release "$registry_lock" || true
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    return 1
+  fi
   if [ "$effort" = ultra ] && ! "$SCRIPT_DIR/fm-harness.sh" validate-native-effort "$harness" "$model" "$effort"; then
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
@@ -3691,6 +3696,10 @@ if [ "$KIND" = secondmate ] && [ -z "$ARG3" ]; then
   fi
 fi
 fm_backend_validate_harness "$BACKEND" "$HARNESS" || exit 1
+# The effort is fully resolved here (flag, dispatch selection, or secondmate pin)
+# for ship, scout, secondmate, and relaunch alike; config/crew-effort-max caps it
+# before any worktree, endpoint, or record exists.
+"$SCRIPT_DIR/fm-harness.sh" validate-effort-max "$EFFORT" || exit 1
 # Ultra is an explicit native capability, never a Pi thinking-level alias.
 # Validate the fully resolved profile before worktree or endpoint provisioning.
 if [ "$EFFORT" = ultra ]; then
