@@ -253,7 +253,9 @@
 # own status log (state/<task>.status) names the page as `page:<id>` links it
 # too when its text speaks of a "<word> page" whose word (4 letters or more)
 # is a word of the page id or title ("open on the understand page" for
-# understand-mr821).
+# understand-mr821). A card whose `context.answers` records an answer later
+# than the page record's `opened` links that page only when its text names the
+# page: the page served an earlier hold the captain already answered.
 #
 # EVERY BOARD ITEM MAY CARRY `context`, what it expands to show in place: an
 # object of `task`, `reason` and `report` (strings), `answers` (an array of
@@ -781,7 +783,7 @@ live_pages_json() {  # <effective-payload>
            | {id, title, opened: (.opened // ""), href: ("pages/" + .id + "/" + $entry),
               replaces: ([.replaces // [] | arrays | .[] | strings]),
               task: (.task | if type == "string" and length > 0 then . else null end)}' "$f" 2>/dev/null
-  done | jq -s -c 'sort_by(.opened, .id) | map(del(.opened))') || registered='[]'
+  done | jq -s -c 'sort_by(.opened, .id)') || registered='[]'
   jq -r '[.captains_call[]?.links[]? | objects | .page | strings
           | select(test("^[a-z0-9][a-z0-9-]{0,63}$"))] | unique[]' "$1" 2>/dev/null \
     | while IFS= read -r id; do
@@ -865,9 +867,18 @@ attach_page_links() {  # <pages-json>
            or (any(($p.named_by // [])[]; . as $n | $t | index([$n])) and any(texts($i); names_kind($p))))
       or any(texts($i); names($p.id) or names_title($p.title));
     def pages_for($i): [ $pages[] | select(about_page($i; .)) ];
+    # A page opened before the latest answer the card records served a hold
+    # the captain already answered: only the card text naming it links it.
+    def answered_since($i; $p):
+      ($p.opened // "") as $o
+      | $o != "" and any(($i.context.answers // [])[]; ((.at // "") | tostring) > $o);
+    def card_pages($c):
+      [ pages_for($c)[] | . as $p
+        | select((answered_since($c; $p) | not)
+                 or any(texts($c); names($p.id) or names_title($p.title))) ];
     .captains_call |= map(
       . as $c
-      | [ pages_for($c)[] | {page: .id, label: .title} ] as $auto
+      | [ card_pages($c)[] | {page: .id, label: .title} ] as $auto
       | if ($auto | length) == 0 then .
         else .links = ( [ (.links // [])[] | select(has("page")) ] + $auto + [ (.links // [])[] | select(has("page") | not) ]
                         | def link_key: .url // (if has("page") then "page:" + .page else "path:" + (.path // "") end);
@@ -898,7 +909,7 @@ resolve_page_links() {  # <pages-json> <sessions-json>
              elif $id != null and ($live | index([$id])) then label_of + {page: $id}
              else label_of + {not_in_board: true} end)
         else . end;
-    . + {pages: ($pages | map(del(.replaces, .task, .named_by)))}
+    . + {pages: ($pages | map(del(.replaces, .task, .named_by, .opened)))}
     | .captains_call |= map(
         (if has("links") then .links |= map(resolve) else . end)
         | if has("off_board") then
