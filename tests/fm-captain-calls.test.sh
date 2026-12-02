@@ -408,6 +408,52 @@ test_a_re_held_task_shows_only_its_current_options() {
   pass "a re-held task shows only its current hold's options and links"
 }
 
+# A task re-held after an answered hold that linked its plan page keeps that
+# page link in the resolved hold's block, as aegis-db-env-copy did on
+# 2026-11-30: its call links only the current hold's two links.
+test_a_re_held_task_drops_an_answered_holds_page_link() {
+  local home out mr=https://gitlab.example.com/aegis/aegis/-/merge_requests/906
+  local session=https://lavish.example.com/s/aegis-db-env-copy
+  home=$(make_home re-held-page)
+  hold "$home" aegis-db-env-copy --title "Copy the aegis database between environments" \
+    --reason "Which copy plan should the worker build?" \
+    --option "a=Dump and restore" --option "b=Logical replication" \
+    --link "page:aegis-db-env-copy-plan Copy plan"
+  answer "$home" aegis-db-env-copy --release
+  hold "$home" aegis-db-env-copy \
+    --reason "Is MR 906 ready to merge?" \
+    --option "done=Merge it" --option "comments=I left comments" \
+    --link "$session Review session" --link "$mr MR 906"
+  out=$(run_calls "$home" off) || fail "fm-captain-calls failed"
+  expect_where "$out" aegis-db-env-copy calls "a re-held question"
+  assert_equals "$mr|$session" \
+    "$(printf '%s\n' "$out" | jq -r '[.calls[] | select(.key == "aegis-db-env-copy") | .links[].url] | sort | join("|")')" \
+    "the call links only the current hold's two links, not the answered hold's page"
+  assert_equals "done,comments" \
+    "$(printf '%s\n' "$out" | jq -r '.calls[] | select(.key == "aegis-db-env-copy") | [.options[].value] | join(",")')" \
+    "the call carries only the current hold's options"
+  pass "a re-held task drops an answered hold's page link"
+}
+
+# A task held once, with no resolution, keeps every link and option it set.
+test_a_single_hold_keeps_its_links_and_options() {
+  local home out mr=https://gitlab.example.com/aegis/aegis/-/merge_requests/907
+  home=$(make_home single-hold-links)
+  hold "$home" single-hold --title "One hold" \
+    --reason "Which plan?" \
+    --option "a=Plan A" --option "b=Plan B" \
+    --link "page:single-hold-plan Plan page" --link "$mr MR 907"
+  out=$(run_calls "$home" off) || fail "fm-captain-calls failed"
+  expect_where "$out" single-hold calls "a held question"
+  assert_equals "$mr|page:single-hold-plan" \
+    "$(printf '%s\n' "$out" | jq -r '[.calls[] | select(.key == "single-hold") | .links[] | (.url // ("page:" + .page))] | sort | join("|")')" \
+    "the call keeps both of its links"
+  assert_equals "a,b" \
+    "$(printf '%s\n' "$out" | jq -r '.calls[] | select(.key == "single-hold") | [.options[].value] | join(",")')" \
+    "the call keeps its options"
+  pass "a single hold keeps its links and options"
+}
+
 test_a_worker_key_on_a_held_task_is_not_a_second_call() {
   local home out
   home=$(make_home held-task)
@@ -948,6 +994,8 @@ fm_test_run \
   test_deferred_secondmate_hold_is_skipped_until_its_date \
   test_plain_hold_is_a_call_with_its_options \
   test_a_re_held_task_shows_only_its_current_options \
+  test_a_re_held_task_drops_an_answered_holds_page_link \
+  test_a_single_hold_keeps_its_links_and_options \
   test_a_worker_key_on_a_held_task_is_not_a_second_call \
   test_inline_lettered_options_leave_the_question \
   test_mate_inline_recommended_option_is_the_recommend \
