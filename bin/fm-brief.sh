@@ -897,6 +897,9 @@ IFS= read -r -d '' NEEDS_DECISION_RULE <<'EOF' || true
    A needs-decision must be a question: one question ending in ?, lettered options with the recommended one first, and the full https:// URL for any link.
    An instruction or announcement is not a decision; firstmate steers it back to you to re-raise as a question under the same key.
    A no-mistakes ask-user gate escalation keeps the exact shape its own rule gives.
+   Before any needs-decision or blocked line that asks the captain to run a command or script, check whether you can run that step yourself with the access you already have (installed tools, signed-in sessions, credentials already in your environment), and if you can, run it and report the result instead of asking.
+   If you cannot, write one script in your worktree with preflight checks and a `--dry-run` mode, and make the line show the single command line that runs it and the output the captain should expect; remove the script before you report done unless it belongs to the change.
+   Secret values, tokens, and account logins stay with the captain: the script reads them from the captain's environment or asks for them when run, never contains one, and the line never asks the captain to paste one to you.
 EOF
 NEEDS_DECISION_RULE=${NEEDS_DECISION_RULE%$'\n'}
 
