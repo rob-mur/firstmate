@@ -15,6 +15,15 @@
 #   fm_usage_limit_menu <screen>
 #     returns 0 when the bottom of the pane is the harness's interactive
 #     rate-limit options menu, where typed input would answer the menu.
+#   fm_usage_limit_headroom
+#     prints `<account-number>` and returns 0 when the Claude login currently in
+#     use has headroom; returns 1 with no output when it does not or when that
+#     cannot be read. Read-only: it runs `cswap status --json` (the claude-swap
+#     account switcher, FM_USAGE_LIMIT_CSWAP_BIN overrides it), never switches.
+#     Headroom means cswap reports usageStatus ok, no rejected request, and the
+#     5-hour and weekly windows it reports both under 100%. Model-scoped
+#     windows are not read. No cswap, a timeout, or a missing window is no
+#     headroom, so the caller keeps its at-reset path.
 #
 # Only the last FM_USAGE_LIMIT_TAIL_LINES non-blank lines are read, so the same
 # words quoted in a diff or a note higher on the pane do not count.
@@ -108,4 +117,30 @@ print(("reset %d" if reset_seen or reset <= now else "limited %d") % reset)
 ' "$now" 2>/dev/null) || return 1
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
+}
+
+FM_USAGE_LIMIT_HEADROOM_TIMEOUT_SECS=${FM_USAGE_LIMIT_HEADROOM_TIMEOUT_SECS:-20}
+fm_usage_limit_headroom() {
+  local bin=${FM_USAGE_LIMIT_CSWAP_BIN:-cswap} json
+  command -v "$bin" >/dev/null 2>&1 || return 1
+  if command -v timeout >/dev/null 2>&1; then
+    json=$(timeout "$FM_USAGE_LIMIT_HEADROOM_TIMEOUT_SECS" "$bin" status --json 2>/dev/null) || return 1
+  else
+    json=$("$bin" status --json 2>/dev/null) || return 1
+  fi
+  printf '%s' "$json" | python3 -I -c '
+import json, sys
+try:
+    a = json.load(sys.stdin)["active"]
+    n = a["number"]
+    u = a["usage"]
+    ok = a.get("usageStatus") == "ok" and "rejected" not in u
+    wins = [u[k]["pct"] for k in ("fiveHour", "sevenDay") if k in u]
+    ok = ok and wins and all(float(p) < 100 for p in wins)
+except Exception:
+    sys.exit(1)
+if not ok:
+    sys.exit(1)
+print(n)
+' 2>/dev/null
 }
