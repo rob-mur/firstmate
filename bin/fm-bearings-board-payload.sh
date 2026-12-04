@@ -928,22 +928,25 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
              and ([ range(0; $ro | length) as $i
                     | (($ro[$i].value // "") | tostring | ascii_downcase)
                       == ($own.options[$i].value | ltrimstr("option-") | ascii_downcase) ] | all)) as $lettered
+          # A recorded label that ends in "(recommended)" or "(preferred)" marks
+          # that option as the card recommendation, whichever labels the card
+          # shows; a mark in the reason itself wins when it has one.
+          | "[[:space:]]*\\((?i:recommended|preferred)\\)[[:space:].;,]*$" as $mark
+          | ([ $ro[] | select((.label // "") | test($mark)) | .value ][0]) as $mv
           | if ($ro | length) > 0
             then (if ($bare or $lettered) and $own != null and ($own.options | length) == ($ro | length)
                   then .options = [ range(0; $ro | length) as $i | {value: $ro[$i].value, label: $own.options[$i].label} ]
                        | ([ range(0; $ro | length) | select($own.options[.].value == $own.recommend) ][0]) as $ri
-                       | if $ri != null then .recommend_value = $ro[$ri].value else . end
-                  # A recorded label that ends in "(recommended)" or "(preferred)"
-                  # marks that option as the card recommendation, and the marker
-                  # leaves the label, as does a leading tag of its own letter.
-                  else "[[:space:]]*\\((?i:recommended|preferred)\\)[[:space:].;,]*$" as $mark
-                       | .options = [ $ro[] | . as $o | (($o.label // "") | nz(null)) as $l
+                       | if $ri != null then .recommend_value = $ro[$ri].value
+                         elif $mv != null then .recommend_value = $mv else . end
+                  # The marker leaves a recorded label, as does a leading tag of
+                  # its own letter.
+                  else .options = [ $ro[] | . as $o | (($o.label // "") | nz(null)) as $l
                                     | {value: $o.value,
                                        label: (if $l == null or $l == $o.value then ($o.value | option_words)
                                                elif ($l | test($mark)) then ($l | sub($mark; "") | nz($l))
                                                else $l end
                                                | untagged($o.value) | nz($l))} ]
-                       | ([ $ro[] | select((.label // "") | test($mark)) | .value ][0]) as $mv
                        | if $mv != null then .recommend_value = $mv else . end end)
                  | del(.malformed)
             elif ($d.verb // "") == "captain-hold" and ($ch.free_text != true) then .options_inferred = true

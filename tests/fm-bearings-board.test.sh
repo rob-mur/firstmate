@@ -1533,6 +1533,41 @@ test_the_check_names_a_decision_card_with_no_recommendation() {
 # the same line with "(a, recommended)" passes, as do a mate hold whose option
 # label says "(recommended)", a main worker's raised-status card and a main
 # parent-relay card keyed status.<mate>.<k>.
+test_a_built_card_keeps_a_recorded_recommended_option() {
+  local home data snapshot cards out
+  home=$(make_home recorded-rec)
+  data="$home/payload.json"
+  # Holds as fm-captain-hold.sh records them: a reason that letters its options
+  # and a recorded option label ending in "(recommended)". The marked card keeps
+  # its recommendation through the build; the unmarked one is still flagged.
+  # shellcheck disable=SC2016  # jq program text.
+  snapshot='
+    def hold($id; $reason; $opts):
+      {id: $id, key: $id, verb: "captain-hold", title: $id, title_full: $id,
+       reason: $reason, reason_full: $reason, summary: $id, question: $reason, owner: "(main)",
+       choices: {options: $opts, links: [], free_text: false, no_link: true}};
+    {schema: "fm-bearings.v1", prs: "unchecked",
+     decisions_open: [
+       hold("gpu"; "The GPU runner is over budget. Cap it or add one? a) Cap the existing GPU runner b) Add a second runner. Recommended: a";
+            [{value: "a", label: "Cap the existing GPU runner (recommended)"}, {value: "b", label: "Add a second runner"}]),
+       hold("nor"; "Which runner? a) Keep one b) Add one";
+            [{value: "a", label: "Keep one"}, {value: "b", label: "Add one"}])],
+     in_flight: [], landed: [], recorded_prs: [], contributions: {captain: []}, gates: [], secondmates: []}'
+  cards=$(jq -cn "$snapshot" \
+    | FM_BEARINGS_BOARD_PR_CHECK=0 FM_BEARINGS_BOARD_MR_CHECK=0 "$ROOT/bin/fm-bearings-board-payload.sh" --snapshot - \
+    | jq -c '[.captains_call[] | select(.type == "decision")]') \
+    || fail "the payload builder did not make the cards"
+  assert_equals "2" "$(jq 'length' <<<"$cards")" "the payload builder did not make both cards: $cards"
+  write_valid_payload "$data"
+  jq --argjson c "$cards" '.captains_call += $c' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the build failed: $out"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    ([.captains_call[] | select(.key == "gpu") | .recommend_value] == ["a"])
+    and ([.cards_flagged[]?.key | select(. == "gpu" or . == "nor")] == ["nor"])
+  ' >/dev/null || fail "the built card lost its recorded (recommended) option or the unmarked card was not flagged: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{cards: [.captains_call[] | select(.key == "gpu" or .key == "nor") | {key, recommend_value}], flagged: .cards_flagged}')"
+  pass "a built card keeps a recorded (recommended) option and an unmarked card is still flagged"
+}
+
 test_the_check_names_a_second_mates_status_card_with_no_recommendation() {
   local home data snapshot cards out
   home=$(make_home unrecommended-mate)
@@ -2723,6 +2758,7 @@ test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_the_check_names_a_decision_card_with_no_recommendation
 test_the_check_names_a_second_mates_status_card_with_no_recommendation
+test_a_built_card_keeps_a_recorded_recommended_option
 test_the_check_reads_quoted_question_marks_and_names_an_unbalanced_quote
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls
