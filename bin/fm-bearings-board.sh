@@ -1007,12 +1007,15 @@ establish_board_session() {  # <board> <reopen-0-or-1>
 # dropped here instead of being carded again. All checks use exact structured
 # identities; unknown subject state keeps the card.
 
-decision_card_is_stale() {  # <task-id> <landed-0-or-1>
-  local task=$1 landed=$2 rc=0
+decision_card_is_stale() {  # <task-id> <landed-0-or-1> <home>
+  local task=$1 landed=$2 home=$3 rc=0
   if [ "$landed" = 1 ]; then
     printf 'structured subject already landed\n'
     return 0
   fi
+  # This home's backlog answers only for this home's cards: another home's
+  # card shares no task with a main task that happens to carry its id.
+  [ "$home" = "(main)" ] || return 1
   "$SCRIPT_DIR/fm-captain-hold.sh" open "$task" --distinguish-absent >/dev/null 2>&1 || rc=$?
   # 1 is a definite "no longer an open captain call". 2 is "cannot tell", 3 is
   # absent from this backlog, and a call wrongly hidden is worse than a card
@@ -1028,40 +1031,45 @@ decision_card_is_stale() {  # <task-id> <landed-0-or-1>
 # standard reconcile choice. Injecting it here is what makes "every decision
 # card offers reconcile" a property of the board rather than of the composer's
 # memory; the validator prevents duplicate decision options.
+# A card is landed by task only when its own home's task with that id landed:
+# a card's home is the `<home>/` prefix of its `context.task` (main when there
+# is none, as owner_home reads it), a landed row's home is its `owner`, and
+# cards are dropped by position, so a main task closing never hides another
+# home's card that shares its id.
 effective_payload() {  # <data.json> <dest.json>
-  local data=$1 dest=$2 landed_keys key reason drop='' tmp landed=0
-  landed_keys=$(jq -c '
+  local data=$1 dest=$2 cards index key home landed reason drop=''
+  cards=$(jq -r '
     def version_parts: split(".") | map(tonumber);
+    def home_of: if . == null or . == "" or . == "main" then "(main)" else . end;
+    def card_home:
+      (.context.task // "") | tostring
+      | if test("^[A-Za-z0-9][A-Za-z0-9._-]*/.") then split("/")[0] else null end
+      | home_of;
     . as $payload
-    | [$payload.captains_call[]
-      | select(.type == "decision")
-      | . as $card
-      | select(
-          ($payload.landed | any(.id == $card.key))
-          or (($card.pr_url? != null) and ($payload.landed | any(.pr_url? == $card.pr_url)))
-          or (($card.subject? != null) and ($payload.landed | any(
-            (.subject? != null)
-            and (.subject.artifact == $card.subject.artifact)
-            and ((.subject.version | version_parts) >= ($card.subject.version | version_parts)))))
-        )
-      | .key]
+    | .captains_call | to_entries[]
+    | select(.value.type == "decision")
+    | .key as $index | .value as $card
+    | ($card | card_home) as $home
+    | (($payload.landed | any(.id == $card.key and (.owner | home_of) == $home))
+        or (($card.pr_url? != null) and ($payload.landed | any(.pr_url? == $card.pr_url)))
+        or (($card.subject? != null) and ($payload.landed | any(
+          (.subject? != null)
+          and (.subject.artifact == $card.subject.artifact)
+          and ((.subject.version | version_parts) >= ($card.subject.version | version_parts)))))) as $landed
+    | [$index, $card.key, $home, (if $landed then 1 else 0 end)] | map(tostring) | join("\t")
   ' "$data") || return 1
-  while IFS= read -r key; do
-    [ -n "$key" ] || continue
-    landed=0
-    if jq -e --arg key "$key" 'index($key) != null' <<< "$landed_keys" >/dev/null; then
-      landed=1
-    fi
-    reason=$(decision_card_is_stale "$key" "$landed") || continue
+  while IFS=$'\t' read -r index key home landed; do
+    [ -n "$index" ] || continue
+    reason=$(decision_card_is_stale "$key" "$landed" "$home") || continue
     printf 'dropped-landed-card: %s (%s)\n' "$key" "$reason" >&2
-    drop=$drop$key$'\n'
-  done < <(jq -r '.captains_call[]? | select(.type == "decision") | .key' "$data")
-  tmp=$(printf '%s' "$drop" | jq -R -s 'split("\n") | map(select(length > 0))') || return 1
-  jq --argjson dropped "$tmp" '
+    drop=$drop$index,
+  done <<< "$cards"
+  jq --argjson dropped "[${drop%,}]" '
     .captains_call = [
-      .captains_call[]
-      | . as $card
-      | select($card.type != "decision" or (($dropped | index($card.key)) == null))
+      .captains_call | to_entries[]
+      | .key as $index
+      | select(.value.type != "decision" or (($dropped | index($index)) == null))
+      | .value
       | if .type == "decision"
         then .options += [{
           value: "reconcile",

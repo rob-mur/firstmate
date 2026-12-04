@@ -1225,7 +1225,7 @@ test_build_drops_decision_cards_whose_subject_already_landed() {
          "options":[{"value":"yes","label":"Yes"}],"no_link":true}
       ]
       | .landed = [
-        {"id":"landed-by-task","repo":"sample","what":"shipped it","owner":"crew"},
+        {"id":"landed-by-task","repo":"sample","what":"shipped it","owner":"(main)"},
         {"id":"some-other-task","repo":"sample","what":"merged timeout reattach","owner":"crew",
          "pr_url":"https://github.com/sample/sample/pull/7"},
         {"id":"quota-release","repo":"sample","what":"published quota-axi","owner":"crew",
@@ -1273,6 +1273,58 @@ EOF
     [.captains_call[] | select(.key == "remote-mate-call")] | length == 1
   ' >/dev/null || fail "the hygiene check dropped a decision absent from the main backlog"
   pass "build keeps remote decisions absent from the main backlog"
+}
+
+# A card's home is the `<home>/` prefix of its context.task (main when there is
+# none) and a landed row's home is its owner, so a task id that two homes share
+# lands only its own home's card.
+test_build_drops_a_landed_card_only_for_its_own_home() {
+  local home data board out keys
+  home=$(make_home landed-card-home-key)
+  data="$home/payload.json"
+  board="$home/.lavish/bearings-board.html"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+
+## Done
+- [x] shared-id - Main work with the shared id (repo: sample) (kind: ship) (done 2026-12-01)
+- [x] main-only - Main work that also has a main card (repo: sample) (kind: ship) (done 2026-12-01)
+EOF
+  write_valid_payload "$data"
+  jq '.captains_call = [
+        {"key":"shared-id","type":"decision","repo":"sample","title":"Mate call on a shared id",
+         "question":"Approve the mate call?","context":{"task":"mate-a/shared-id"},
+         "options":[{"value":"yes","label":"Yes"}],"no_link":true},
+        {"key":"mate-only","type":"decision","repo":"sample","title":"Mate call whose mate task landed",
+         "question":"Approve the landed mate call?","context":{"task":"mate-b/mate-only"},
+         "options":[{"value":"yes","label":"Yes"}],"no_link":true},
+        {"key":"mate-only","type":"decision","repo":"sample","title":"Main call sharing the landed mate id",
+         "question":"Approve the main call?","context":{"task":"mate-only"},
+         "options":[{"value":"yes","label":"Yes"}],"no_link":true},
+        {"key":"main-only","type":"decision","repo":"sample","title":"Main call whose main task landed",
+         "question":"Approve the landed main call?","context":{"task":"main-only"},
+         "options":[{"value":"yes","label":"Yes"}],"no_link":true}
+      ]
+      | .landed = [
+        {"id":"shared-id","repo":"sample","what":"main work with the shared id","owner":"(main)"},
+        {"id":"mate-only","repo":"sample","what":"mate work","owner":"mate-b"},
+        {"id":"main-only","repo":"sample","what":"main work","owner":"(main)"}
+      ]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the home-keyed hygiene build failed: $out"
+  assert_not_contains "$out" "dropped-landed-card: shared-id" \
+    "a main task closing dropped another home's card with the same id: $out"
+  assert_contains "$out" "dropped-landed-card: main-only" \
+    "a main card whose main task landed was not dropped: $out"
+  [ "$(printf '%s\n' "$out" | grep -c '^dropped-landed-card: mate-only ')" -eq 1 ] \
+    || fail "a mate task landing did not drop exactly its own card: $out"
+  keys=$(extract_payload "$board" | jq -c '[.captains_call[] | select(.type == "decision") | .context.task]')
+  [ "$keys" = '["mate-a/shared-id","mate-only"]' ] \
+    || fail "the board kept the wrong cards for a shared id across homes: $keys"
+  pass "build drops a landed card only when its own home's task landed"
 }
 
 # --- part 3: every decision card offers reconcile ---------------------------
@@ -2715,6 +2767,7 @@ test_url_refuses_when_the_board_stays_ended
 test_ended_reads_the_saved_session_record_without_the_server
 test_build_drops_decision_cards_whose_subject_already_landed
 test_build_keeps_a_decision_absent_from_the_main_backlog
+test_build_drops_a_landed_card_only_for_its_own_home
 test_build_fails_when_reconcile_cannot_establish_a_listener
 test_every_decision_card_carries_the_reconcile_choice
 test_a_page_backed_decision_gets_only_the_plain_reconcile_choice
