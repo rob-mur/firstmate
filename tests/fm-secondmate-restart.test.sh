@@ -27,7 +27,8 @@
 #      thread and never asked to persist for a restart that cannot come.
 #   8. A quiet mate - idle, nothing under way in its home, no message since it
 #      launched - is restarted without the persist request, and any one of those
-#      conditions failing keeps the ordinary persist gate.
+#      conditions failing, or the mate being remote, keeps the ordinary persist
+#      gate.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1044,6 +1045,8 @@ make_quiet() {
   printf '%s\n' "$gen" > "$dir/home/state/$id.busy-gen"
   printf 'v1 gen=%s seq=3 state=idle source=claude-hook event=stop ts=100\n' "$gen" \
     > "$dir/home/state/$id.busy-state"
+  # The incarnation was armed well in the past, so a message written now is news.
+  touch -t 200001010000 "$dir/home/state/$id.busy-gen"
 }
 
 test_quiet_mate_restarts_without_persist() {
@@ -1054,7 +1057,7 @@ test_quiet_mate_restarts_without_persist() {
   # A message handled before this incarnation launched is not news to it.
   mkdir -p "$dir/home/state/sm1.inbox/handled"
   printf 'old\n' > "$dir/home/state/sm1.inbox/handled/001.msg"
-  touch -d '2000-01-01' "$dir/home/state/sm1.inbox/handled/001.msg"
+  touch -t 199901010000 "$dir/home/state/sm1.inbox/handled/001.msg"
   # No answer armed: a persist request would time out and fall back.
   out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" sm1); rc=$?
 
@@ -1073,28 +1076,57 @@ test_quiet_mate_restarts_without_persist() {
 # no answer it is nudged rather than restarted.
 test_unquiet_mate_keeps_persist_gate() {
   local dir out rc why
-  for why in busy work message unarmed; do
+  for why in busy work message pending unarmed missing stale unreadable; do
     dir=$(new_case "unquiet-$why")
     add_local_mate "$dir" sm1
     make_quiet "$dir" sm1
     case "$why" in
-      busy) sed -i 's/state=idle/state=busy/' "$dir/home/state/sm1.busy-state" ;;
+      busy)
+        printf 'v1 gen=g100.1.1 seq=4 state=busy source=claude-hook event=prompt ts=101\n' \
+          > "$dir/home/state/sm1.busy-state"
+        ;;
       work) printf 'kind=ship\n' > "$dir/sm1-home/state/task1.meta" ;;
       message)
         mkdir -p "$dir/home/state/sm1.inbox/handled"
         printf 'steer\n' > "$dir/home/state/sm1.inbox/handled/001.msg"
-        touch -d '+1 minute' "$dir/home/state/sm1.inbox/handled/001.msg"
+        ;;
+      pending)
+        mkdir -p "$dir/home/state/sm1.inbox"
+        printf 'steer\n' > "$dir/home/state/sm1.inbox/001.msg"
         ;;
       unarmed) rm -f "$dir/home/state/sm1.busy-gen" ;;
+      missing) rm -f "$dir/home/state/sm1.busy-state" ;;
+      stale) printf 'g099.1.1\n' > "$dir/home/state/sm1.busy-gen" ;;
+      unreadable) rm -rf "$dir/sm1-home/state" ;;
     esac
     out=$(FM_TEST_PERSIST_WAIT=0 run_restart "$dir" sm1); rc=$?
 
     expect_code 3 "$rc" "a $why mate must keep the persist gate"$'\n'"$out"
     assert_not_contains "$out" "persist skipped" "a $why mate skipped the persist request"
     assert_contains "$out" "nudged: sm1:" "a $why mate without an answer must fall back"
+    grep -q '^: Firstmate instruction waiting: ' "$dir/fake/literal" \
+      || fail "a $why mate was not sent the persist request"$'\n'"$out"
     assert_no_regex '^/exit$' "$dir/fake/literal" "a $why mate was stopped without a persist answer"
   done
   pass "T18b busy, working, messaged, or unproven mates keep the persist gate"
+}
+
+# A remote mate's home cannot be read from here, so even an idle record on this
+# side leaves it on the persist gate.
+test_quiet_remote_mate_keeps_persist_gate() {
+  local dir out rc
+  dir=$(new_case quiet-remote)
+  setup_remote_case "$dir" sm2 ok
+  make_quiet "$dir" sm2
+  export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm2.status"
+  out=$(run_restart "$dir" fm-sm2); rc=$?
+  unset FM_FAKE_ANSWER_STATUS
+
+  expect_code 0 "$rc" "a remote mate should restart once it answers"$'\n'"$out"
+  assert_not_contains "$out" "persist skipped" "a remote mate skipped the persist request"
+  grep -q '^fm-remote-secondmate-control.sh send-stdin' "$dir/ssh.log" \
+    || fail "a remote mate was not asked to persist"$'\n'"$(cat "$dir/ssh.log")"
+  pass "T18c a remote mate keeps the persist gate even when its record here says idle"
 }
 
 test_persist_gates_and_asks_only_for_open_records
@@ -1124,5 +1156,6 @@ test_already_current_unprovable_mate_stays_on_the_nudge_path
 test_t3_mate_stays_on_the_nudge_path
 test_quiet_mate_restarts_without_persist
 test_unquiet_mate_keeps_persist_gate
+test_quiet_remote_mate_keeps_persist_gate
 
 echo "# all fm-secondmate-restart tests passed"
