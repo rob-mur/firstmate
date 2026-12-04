@@ -415,6 +415,7 @@ test_a_re_held_task_drops_an_answered_holds_page_link() {
   local home out mr=https://gitlab.example.com/aegis/aegis/-/merge_requests/906
   local session=https://lavish.example.com/s/aegis-db-env-copy
   home=$(make_home re-held-page)
+  fm_test_board_page "$home" aegis-db-env-copy-plan
   hold "$home" aegis-db-env-copy --title "Copy the aegis database between environments" \
     --reason "Which copy plan should the worker build?" \
     --option "a=Dump and restore" --option "b=Logical replication" \
@@ -439,6 +440,7 @@ test_a_re_held_task_drops_an_answered_holds_page_link() {
 test_a_single_hold_keeps_its_links_and_options() {
   local home out mr=https://gitlab.example.com/aegis/aegis/-/merge_requests/907
   home=$(make_home single-hold-links)
+  fm_test_board_page "$home" single-hold-plan
   hold "$home" single-hold --title "One hold" \
     --reason "Which plan?" \
     --option "a=Plan A" --option "b=Plan B" \
