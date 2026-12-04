@@ -347,8 +347,8 @@ WATCH_HOME_EXISTED=0
 # shellcheck source=bin/fm-standing-mandate-lib.sh
 . "$SCRIPT_DIR/fm-standing-mandate-lib.sh"
 # Usage-limit waits: bin/fm-usage-limit-lib.sh owns reading the pane's limit
-# wording and reset time; usage_limit_stale_gate below owns the stale deferral
-# and the one reset nudge.
+# wording, reset time and login headroom; usage_limit_stale_gate below owns the
+# stale deferral and the one reset nudge, and usage_limit_autoclear the early clear.
 # shellcheck source=bin/fm-usage-limit-lib.sh
 . "$SCRIPT_DIR/fm-usage-limit-lib.sh"
 
@@ -3223,6 +3223,10 @@ stale_reason_naming_dialog() {  # <reason> [dialog-name]
 # worker in that sample waited for a steer, 50 idle minutes median).
 # Returns 0 when it handled this stale poll, 1 when the ordinary stale path
 # must run. Per limit episode (one parsed reset epoch, in .usage-limit-<key>):
+#   headroom     -> on a Claude pane, usage_limit_autoclear clears the prompt
+#                   as soon as the login in use has headroom; a cleared pane
+#                   is not woken about and the episode is not recorded, so a
+#                   prompt that comes back takes the first-sight wake below;
 #   first sight  -> one stale wake naming the limit and its reset, with a
 #                   demand-deep-inspection clause, because the status log may
 #                   lag real progress (a PR opened just before the limit);
@@ -3248,6 +3252,11 @@ usage_limit_stale_gate() {
   [ ! -e "$mf" ] || read -r rec_reset rec_nudged < "$mf" || true
   now=$(date +%s)
   if [ "$state" = limited ]; then
+    if usage_limit_autoclear "$w" "$task" "$key" "$reset" "$screen"; then
+      printf '%s' "$h" > "$STATE/.stale-$key"
+      wedge_episode_end "$key"
+      return 0
+    fi
     if [ "$rec_reset" = "$reset" ]; then
       printf '%s' "$h" > "$STATE/.stale-$key"
       wedge_episode_end "$key"
@@ -3286,6 +3295,71 @@ usage_limit_stale_gate() {
   printf '%s' "$h" > "$STATE/.stale-$key"
   wedge_episode_end "$key"
   return 0
+}
+
+# usage_limit_autoclear <window> <task> <window-key> <reset-epoch> <screen>
+# A Claude worker or second mate stopped at the usage-limit prompt stays there
+# until someone presses Esc, even after the account switcher has moved the
+# login to an account with headroom; Esc clears the prompt and the session
+# continues on the login now in use. Once fm_usage_limit_headroom reports
+# headroom, this sends fm-control interrupt and then one continue steer through
+# fm-send's inbox plane, and returns 0. It returns 1, doing nothing, for any
+# other harness, without headroom, or when this limit episode was already
+# cleared on the same login (.usage-limit-clear-<key> holds `<reset> <account>`),
+# so a prompt that comes back is not cleared again until the login changes or
+# the reset passes (the at-reset steer in usage_limit_stale_gate is the
+# fallback). The headroom read is shared by every pane for
+# FM_USAGE_LIMIT_HEADROOM_TTL_SECS (in .usage-limit-headroom).
+FM_USAGE_LIMIT_HEADROOM_TTL_SECS=${FM_USAGE_LIMIT_HEADROOM_TTL_SECS:-60}
+FM_USAGE_LIMIT_CLEAR_TEXT=${FM_USAGE_LIMIT_CLEAR_TEXT:-Your usage-limit prompt was cleared because the current login has headroom. Continue where you stopped.}
+usage_limit_autoclear() {
+  local w=$1 task=$2 key=$3 reset=$4 screen=$5
+  local cf="$STATE/.usage-limit-clear-$key" hc="$STATE/.usage-limit-headroom"
+  local now at acct rec_reset rec_acct
+  [ -n "$task" ] || return 1
+  [ "$(window_harness "$w")" = claude ] || return 1
+  now=$(date +%s)
+  at=; acct=
+  [ ! -e "$hc" ] || read -r at acct < "$hc" || true
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  if [ $(( now - at )) -ge "$FM_USAGE_LIMIT_HEADROOM_TTL_SECS" ]; then
+    acct=$(fm_usage_limit_headroom) || acct=
+    printf '%s %s\n' "$now" "$acct" > "$hc"
+  fi
+  if [ -z "$acct" ]; then
+    triage_log "usage-limit prompt kept: the current login has no headroom: $w"
+    return 1
+  fi
+  rec_reset=; rec_acct=
+  [ ! -e "$cf" ] || read -r rec_reset rec_acct < "$cf" || true
+  if [ "$rec_reset" = "$reset" ] && [ "$rec_acct" = "$acct" ]; then
+    triage_log "usage-limit prompt kept: already cleared once on login $acct for reset epoch $reset: $w"
+    return 1
+  fi
+  printf '%s %s\n' "$reset" "$acct" > "$cf"
+  if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "${FM_USAGE_LIMIT_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}" \
+    "$task" interrupt >/dev/null 2>&1; then
+    triage_log "usage-limit clear: interrupt was not delivered on login $acct, no steer sent: $w"
+    return 1
+  fi
+  if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "${FM_USAGE_LIMIT_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" \
+    "$task" "$FM_USAGE_LIMIT_CLEAR_TEXT" >/dev/null 2>&1; then
+    triage_log "usage-limit clear: interrupted and sent one continue steer on login $acct (reset epoch $reset): $w"
+  else
+    triage_log "usage-limit clear: interrupted on login $acct but the continue steer was not delivered: $w"
+  fi
+  return 0
+}
+
+# secondmate_usage_limit_check <window> <task> <window-key> <screen>
+# A second mate's idle pane is healthy, so it never takes the stale path; this
+# is its only usage-limit handling: usage_limit_autoclear while the pane shows a
+# limit that has not reset. Returns 0 when it cleared the prompt.
+secondmate_usage_limit_check() {
+  local verdict
+  verdict=$(fm_usage_limit_read "$4") || return 1
+  [ "${verdict%% *}" = limited ] || return 1
+  usage_limit_autoclear "$1" "$2" "$3" "${verdict#* }" "$4"
 }
 
 clear_pause_tracking() {  # <window-key>
@@ -5874,7 +5948,12 @@ EOF
     # in the backlog while the mate still says `working:` or `done:` is outside
     # this guard: reaching it would require backlog reads for windows this gate
     # deliberately skips, putting that read on the ordinary poll hot path.
+    # A Claude mate's pane is still read for a usage-limit prompt to clear.
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
+      if [ -n "$task" ] && [ "$(window_harness "$w")" = claude ] \
+        && watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")"; then
+        secondmate_usage_limit_check "$w" "$task" "$key" "$WATCHER_CAPTURE" || true
+      fi
       continue
     fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
@@ -5921,7 +6000,9 @@ EOF
       if [ "$n" -ge 2 ] && [ "$busy_now" -ne 0 ]; then
         # The pane is idle/stale at hash $h. Triage decides whether this wakes
         # firstmate. Detection itself is unchanged from above.
-        if [ "$kind" = secondmate ]; then
+        if [ "$kind" = secondmate ] && secondmate_usage_limit_check "$w" "$task" "$key" "$tail40"; then
+          printf '%s' "$h" > "$sf"
+        elif [ "$kind" = secondmate ]; then
           case "$(pause_state_class "$w" "$task")" in
             paused) handle_paused_stale "$w" "$task" "$h" ;;
             *)      clear_pause_tracking "$key" ;;
