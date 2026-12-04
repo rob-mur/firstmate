@@ -1,7 +1,7 @@
 ---
 name: captain-hold-lifecycle
 description: >-
-  Load before treating an investigation, scout report, structured review, or Lavish review as complete, before ending a visual review that exposed a captain decision, when recording or routing the captain's answer, and on any RECORD DIVERGENCE line the wake drain prints.
+  Load before treating an investigation, scout report, structured review, or Lavish review as complete, before ending a visual review that exposed a captain decision, when recording or routing the captain's answer, before holding a review or understand card for a GitLab MR, and on any RECORD DIVERGENCE line the wake drain prints.
 user-invocable: false
 metadata:
   internal: true
@@ -24,6 +24,8 @@ Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent p
 Before a new card, `hold` lists the captain's recorded rules that may cover it and refuses until they are read: when a listed rule names that concrete action for that project, act under it and report the outcome instead; otherwise re-run with `--rules-checked` (`bin/fm-standing-rules.sh` header owns the matching).
 Each watcher check sweep runs `bin/fm-card-check.sh`, which repairs a missing card or a card a board question back moved off the captain column, and flags any other card fault as a `card check:` line in `state/card-check.status`.
 Act on each flagged line in the turn that receives it: fix a broken card by re-holding with corrected text, and answer, re-hold, or close a call whose card left the captain column.
+Before holding a review or understand card for a GitLab MR, run the ralph-skills `mr-risk` skill on the MR (read-only: it never approves, comments, or merges), save its section F1 JSON, and put the `bin/fm-mr-verdict.sh card` line in the hold reason.
+An understand page for that MR opens with the question count `bin/fm-mr-verdict.sh size` prints and never holds more questions than its cap, drills included.
 When the held task is not itself the work item the call gates, pass `--gates <work-item>`: a work item has at most one open captain hold, so `hold` refuses a second one and names the open hold.
 On that refusal, add the new PR or question to the named hold by re-holding it with the updated `--reason`, `--option`, and `--link` rather than holding another task.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.

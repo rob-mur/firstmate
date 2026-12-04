@@ -3222,6 +3222,30 @@ test_hold_refuses_a_second_open_hold_gating_one_work_item() {
   pass "hold refuses a second open captain hold gating one work item"
 }
 
+test_hold_notes_a_gitlab_mr_link_without_a_review_verdict() {
+  local home id err
+  home=$(make_home hold-mr-verdict)
+  id=sample-mr-review
+  err="$TMP_ROOT/hold-mr-verdict.err"
+  run_captain "$home" hold "$id" --title "Review the sample MR" --reason "review the sample MR" \
+    --free-text --link "https://gitlab.example.com/group/sample/-/merge_requests/12 MR 12" >/dev/null 2>"$err" \
+    || fail "a hold linking a GitLab MR without a verdict was refused"
+  assert_grep "https://gitlab.example.com/group/sample/-/merge_requests/12 is a GitLab MR but the reason has no review verdict" "$err" \
+    "the hold did not note the GitLab MR link without a review verdict"
+
+  run_captain "$home" hold "$id" --reason "review the sample MR
+Review verdict: second reviewer needed - complexity 4/5" \
+    --free-text --link "https://gitlab.example.com/group/sample/-/merge_requests/12 MR 12" >/dev/null 2>"$err" \
+    || fail "a hold carrying the review verdict was refused"
+  assert_no_grep "review verdict" "$err" "the hold noted an MR whose reason carries the verdict"
+
+  run_captain "$home" hold "$id" --reason "review the sample PR" \
+    --free-text --link "https://example.com/sample/pull/7 PR 7" >/dev/null 2>"$err" \
+    || fail "a hold linking a non-MR URL was refused"
+  assert_no_grep "review verdict" "$err" "the hold noted a link that is not a GitLab MR"
+  pass "a hold notes a GitLab MR link whose reason lacks the review verdict and still proceeds"
+}
+
 test_hold_records_options_and_links() {
   local home id choices show
   home=$(make_home hold-choices)
@@ -3671,6 +3695,7 @@ test_captain_hold_mutations_address_the_beads_backend
 test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
 test_hold_refuses_a_second_open_hold_gating_one_work_item
 test_hold_records_options_and_links
+test_hold_notes_a_gitlab_mr_link_without_a_review_verdict
 test_hold_refuses_malformed_choices
 test_hold_checks_each_linked_board_page
 test_hold_page_check_skips_when_it_cannot_run
