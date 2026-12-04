@@ -146,8 +146,16 @@
 # fm_bearings_unrecommended_cards <data.json>: print one `<key>: no
 # recommendation (...)` line per Captain's Call decision card that offers two
 # or more options of its own (the injected reconcile choice aside) and carries
-# no `recommend_value`. Merge cards, `from_status` cards (no hold to record a
-# recommendation on) and done/not-done action cards are left out. This is a
+# no `recommend_value`. Merge cards, done/not-done action cards and main-home
+# `from_status` cards (no hold to record a recommendation on) are left out. A
+# `from_status` card a secondmate home raised from its own child task's status
+# log - key `status.<home>.<task>.<k>` with the bare <task> as `context.task`,
+# from status_question_row in bin/fm-bearings-snapshot.sh - is checked like a
+# hold card, since the mate can re-post that decision with the recommended
+# option marked (any mark bin/fm-bearings-question-lib.sh's option_parse reads
+# sets the card's `recommend_value`). A main status key, including a parent
+# relay keyed `status.<mate>.<k>` under its own task, is told apart the way
+# mark_duplicate_cards' status_ref in bin/fm-bearings-board.sh does. This is a
 # separate fault from the rule above: the card still states its decision and
 # stays answerable, so build does not hold it back for this alone; it only
 # lists it in `cards_to_fix` so its owning home hears of it
@@ -372,13 +380,21 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
 
 fm_bearings_unrecommended_cards() {  # <data.json>
   jq -r '
+    # A secondmate status key carries "<home>.<task>." where a main one starts
+    # with "<task>.".
+    def mate_status:
+      (.context.task // "" | tostring | gsub("[^A-Za-z0-9._-]"; "-")) as $t
+      | (.key | tostring) as $k
+      | $t != "" and ($k | startswith("status."))
+        and ($k | ltrimstr("status.") | (startswith($t + ".") | not)
+                  and test("^[A-Za-z0-9._-]+\\." + ($t | gsub("[.]"; "\\.")) + "\\."));
     .captains_call[]?
-    | select(.type != "merge" and .from_status != true and (has("off_board") | not))
+    | select(.type != "merge" and (.from_status != true or mate_status) and (has("off_board") | not))
     | [ .options[]? | .value | strings | select(. != "reconcile") ] as $values
     | select(($values | length) >= 2)
     | select((($values | index("done")) != null and ($values | index("not-done")) != null) | not)
     | select(((.recommend_value // "") | tostring | length) == 0)
-    | "\(.key): no recommendation (the card offers \($values | length) options and recommends none: re-hold with the recommended option marked)"
+    | "\(.key): no recommendation (the card offers \($values | length) options and recommends none: \(if .from_status == true then "re-post the decision" else "re-hold" end) with the recommended option marked)"
   ' "$1"
 }
 

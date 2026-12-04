@@ -1474,6 +1474,63 @@ test_the_check_names_a_decision_card_with_no_recommendation() {
   pass "the check names a decision card with two or more options and no recommendation, and only that card"
 }
 
+# A second mate raises a decision from its own child task's status log; the
+# board shows it as a raised-status card keyed status.<mate>.<task>.<k>. With
+# two or more options and no recommendation, the real payload builder's card
+# from that line is named "no recommendation" and its row goes to that mate;
+# the same line with "(a, recommended)" passes, as do a mate hold whose option
+# label says "(recommended)", a main worker's raised-status card and a main
+# parent-relay card keyed status.<mate>.<k>.
+test_the_check_names_a_second_mates_status_card_with_no_recommendation() {
+  local home data snapshot cards out
+  home=$(make_home unrecommended-mate)
+  data="$home/payload.json"
+  # shellcheck disable=SC2016  # jq program text.
+  snapshot='
+    def st($task; $mate; $owner; $k; $text):
+      {id: (if $mate == null then $task else $mate + "/" + $task end),
+       key: ("status." + (if $mate == null then "" else $mate + "." end) + $task + "." + $k),
+       verb: "needs-decision", source: "status", task: $task, decision_key: $k, mate: $mate,
+       title: $task, title_full: $task, reason: $text, reason_full: $text, summary: $text,
+       question: $text, owner: $owner};
+    def hold($id; $owner; $opts):
+      {id: $id, key: ($id | gsub("/"; ".")), verb: "captain-hold", title: $id, title_full: $id,
+       reason: "Which cache store should we use?", reason_full: "Which cache store should we use?",
+       summary: $id, question: "Which cache store should we use?", owner: $owner,
+       choices: {options: $opts, links: [], free_text: false, no_link: true}};
+    "Which cache store should we use? (a) Redis (b) Memcached" as $q
+    | {schema: "fm-bearings.v1", prs: "unchecked",
+       decisions_open: [
+         st("cd-norec"; "cd"; "cd"; "k1"; $q),
+         st("cd-rec"; "cd"; "cd"; "k2"; "Which cache store should we use? (a, recommended) Redis (b) Memcached"),
+         st("w1"; null; "(main)"; "k3"; $q),
+         st("cd"; null; "cd"; "k4"; $q),
+         hold("cd/cd-hold"; "cd"; [{value: "a", label: "Redis (recommended)"}, {value: "b", label: "Memcached"}])],
+       in_flight: [], landed: [], recorded_prs: [], contributions: {captain: []}, gates: [], secondmates: []}'
+  cards=$(jq -cn "$snapshot" \
+    | FM_BEARINGS_BOARD_PR_CHECK=0 FM_BEARINGS_BOARD_MR_CHECK=0 "$ROOT/bin/fm-bearings-board-payload.sh" --snapshot - \
+    | jq -c '[.captains_call[] | select(.type == "decision")]') \
+    || fail "the payload builder did not make the cards"
+  assert_equals "5" "$(jq 'length' <<<"$cards")" "the payload builder did not make all five cards: $cards"
+  jq -n --argjson c "$cards" '{captains_call: $c}' > "$home/cards.json"
+  out=$(bash -c '. "$1/bin/fm-bearings-card-check-lib.sh"; fm_bearings_unrecommended_cards "$2"' _ "$ROOT" "$home/cards.json") \
+    || fail "the check failed: $out"
+  assert_equals "1" "$(printf '%s\n' "$out" | grep -c .)" "the check did not name exactly one card: $out"
+  assert_contains "$out" "status.cd.cd-norec.k1: no recommendation (the card offers 2 options and recommends none: re-post the decision" \
+    "the check did not name the mate status card with no recommendation: $out"
+
+  write_valid_payload "$data"
+  jq --argjson c "$cards" '.captains_call += $c' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the build failed: $out"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e --argjson c "$cards" '
+    ([.cards_flagged[]? | select(.key == "status.cd.cd-norec.k1")]
+     | length == 1 and .[0].owner_home == "cd" and (.[0].problem | startswith("no recommendation")))
+    and ([$c[].key] as $mine | [.cards_flagged[]?.key | select(. != "status.cd.cd-norec.k1" and (. as $k | $mine | index($k)))] == [])
+    and ([.captains_call[].key | select(. == "status.cd.cd-norec.k1")] | length == 1)
+  ' >/dev/null || fail "the build did not flag the mate status card alone with its home: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{fix: .cards_to_fix, flagged: .cards_flagged}')"
+  pass "the check names a second mate's status card with no recommendation and routes it to that mate, and passes one that recommends"
+}
+
 # A question with a "?" inside a single-quoted span ('Ship? Yes') is one
 # question: the real payload builder heads its card with the whole question and
 # the check passes it, while a heading that leaves a quote open is named
@@ -2613,6 +2670,7 @@ test_a_page_its_task_status_names_links_the_hold_card
 test_a_card_that_names_a_page_title_links_that_page
 test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest
 test_the_check_names_a_decision_card_with_no_recommendation
+test_the_check_names_a_second_mates_status_card_with_no_recommendation
 test_the_check_reads_quoted_question_marks_and_names_an_unbalanced_quote
 test_build_merges_the_bearings_broken_verdicts_into_cards_to_fix
 test_build_skips_bearings_broken_verdicts_for_closed_captain_calls

@@ -143,7 +143,9 @@
 # is already in `cards_to_fix`. The card stays in `captains_call`, so the fault
 # alone never holds it back and it never reaches `cards_to_fix` or
 # board-cards-to-fix; bin/fm-board-refresh.sh sends the row to its owning
-# secondmate home once per version. Build never picks a recommendation, and an
+# secondmate home once per version. A secondmate status card's row takes that
+# home from its `status.<home>.<task>.<k>` key, since its `context.task` is the
+# bare task. Build never picks a recommendation, and an
 # authored `cards_flagged` is cleared.
 #
 # BROKEN VERDICTS FROM BEARINGS. The bearings board, a separate project with
@@ -737,8 +739,17 @@ flag_unrecommended_cards() {  # <unrecommended-lines>  (payload on stdin)
     ( [ $lines | split("\n")[] | select(length > 0) | index(": ") as $i
         | {key: .[:$i], value: .[($i + 2):]} ] | from_entries ) as $why
     | [.cards_to_fix[]?.key] as $own
-    | .cards_flagged = [ .captains_call[]? | select($why[.key] != null and (.key as $k | $own | index($k) | not))
-          | fault_row($why[.key]) ]
+    # A secondmate status card (key status.<home>.<task>.<k>, bare task in
+    # context.task) names its home in its key, not its task.
+    | def status_home:
+        (.context.task // "" | tostring | gsub("[^A-Za-z0-9._-]"; "-")) as $t
+        | (.key | tostring | ltrimstr("status.")) as $r
+        | if (.key | tostring | startswith("status.")) and $t != "" and ($r | startswith($t + ".") | not)
+          then ($r | index("." + $t + ".")) as $i | if $i == null or $i == 0 then null else $r[:$i] end
+          else null end;
+    .cards_flagged = [ .captains_call[]? | select($why[.key] != null and (.key as $k | $own | index($k) | not))
+          | fault_row($why[.key])
+            + (status_home | if . == null or . == "main" then {} else {owner_home: .} end) ]
     | if .cards_flagged == [] then del(.cards_flagged) else . end'
 }
 
