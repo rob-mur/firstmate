@@ -2370,6 +2370,15 @@ It loads that script read-only through `bin/fm-board-page-check.py` and refuses 
 With no file, no such path, or a check that cannot run, the hold skips that text check and still refuses a page that is not on the board.
 `bin/fm-captain-hold.sh`'s header owns the refusal wording and the check's timeout.
 
+## Board outbox (config/board-outbox)
+
+The optional local, gitignored `config/board-outbox` names the bearings board's `outbox.jsonl` on its first line; a leading `~/` means this user's home directory.
+It is home-local and not inherited by secondmate homes.
+With it, `bin/fm-card-check.sh`, which the watcher runs once per check sweep, finds an open captain call whose card a board answer moved off the captain column while the call still waits on the captain.
+A question back on a main-home hold is put back by re-raising the hold, and every other such answer is flagged.
+When the file is absent or names no readable file, that part of the check is skipped.
+`bin/fm-card-check.sh`'s header owns the full set of findings, the grace period, the repairs, and the record each finding leaves.
+
 ## Home brief include (config/brief-include.md)
 
 The optional local, gitignored `config/brief-include.md` adds standing worker instructions to every ship and scout brief.

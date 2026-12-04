@@ -3480,6 +3480,50 @@ test_active_rehold_moves_set_time_only_for_a_new_reason() {
   pass "an active re-hold moves its set time only for a new reason"
 }
 
+# restamp re-raises an active captain hold (its set time moves to now) and
+# republish re-sends a secondmate hold's open key to the parent channel; both
+# refuse a task that is not an active captain hold.
+test_restamp_and_republish_reraise_an_active_hold() {
+  local home parent mate channel rc
+  home=$(make_home hold-restamp)
+  FM_CAPTAIN_HOLD_NOW=2026-07-01T09:00:00Z run_captain "$home" hold sample-restamp-call \
+    --title "Restamp call" --reason "restamp choice pending" --repo sample >/dev/null \
+    || fail "could not hold the restamp call"
+  FM_CAPTAIN_HOLD_NOW=2026-07-03T10:00:00Z run_captain "$home" restamp sample-restamp-call >/dev/null \
+    || fail "restamp failed on an active hold"
+  assert_contains "$(tasks_in "$home" show sample-restamp-call --full)" 'Captain hold set: 2026-07-03T10:00:00Z' \
+    "restamp did not move the set time"
+  run_captain "$home" republish sample-restamp-call >/dev/null \
+    || fail "republish in a main home was not a no-op success"
+  tasks_in "$home" add sample-plain-task "Plain task" --kind ship --repo sample >/dev/null \
+    || fail "could not create the plain task"
+  set +e
+  run_captain "$home" restamp sample-plain-task >/dev/null 2>&1; rc=$?
+  set -e
+  assert_equals 1 "$rc" "restamp did not refuse a task with no captain hold"
+  set +e
+  run_captain "$home" republish sample-plain-task >/dev/null 2>&1; rc=$?
+  set -e
+  assert_equals 1 "$rc" "republish did not refuse a task with no captain hold"
+
+  parent=$(make_home restamp-parent)
+  mate="$TMP_ROOT/restamp-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  printf 'restamp-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  channel="$parent/state/restamp-mate.status"
+  run_captain "$mate" hold mate-call --title "Mate call" --reason "mate choice pending" \
+    --repo sample >/dev/null || fail "mate hold failed"
+  : > "$channel"
+  run_captain "$mate" republish mate-call >/dev/null || fail "republish failed in a secondmate home"
+  assert_grep 'needs-decision [key=captain-hold-mate-call-1]: captain hold mate-call: mate choice pending' \
+    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "republish did not re-send the open key"
+  pass "restamp and republish re-raise an active hold and refuse anything else"
+}
+
 # Re-holding released work starts a new lifecycle, so the previous call's
 # choices never resurface on the new card; an origin and choices coexist.
 test_new_hold_lifecycle_starts_without_old_choices() {
@@ -3631,6 +3675,7 @@ test_hold_refuses_malformed_choices
 test_hold_checks_each_linked_board_page
 test_hold_page_check_skips_when_it_cannot_run
 test_active_rehold_moves_set_time_only_for_a_new_reason
+test_restamp_and_republish_reraise_an_active_hold
 test_new_hold_lifecycle_starts_without_old_choices
 test_bearings_carries_hold_answers_and_notes
 test_board_comment_on_an_option_card_does_not_close_the_call
