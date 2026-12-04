@@ -40,6 +40,8 @@
 #   fm-captain-hold.sh answered <origin-task-id> <decision-key> --opened-at <epoch>
 #   fm-captain-hold.sh answered-batch <origin-task-id>   (<decision-key>\t<epoch> lines on stdin)
 #   fm-captain-hold.sh settled <task-id>
+#   fm-captain-hold.sh restamp <task-id>
+#   fm-captain-hold.sh republish <task-id>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
@@ -332,6 +334,16 @@
 # call here, including an id this home has no row for. Exit 2 means the answer
 # could not be established, which a caller treats as not settled. It never
 # closes, answers, or writes anything.
+#
+# `restamp` moves an active captain hold's `Captain hold set:` stamp to now
+# (FM_CAPTAIN_HOLD_NOW when set), keeping its reason, choices, and links. The
+# board treats a later raise time as the question raised again, so a card that
+# left the captain's column on an answer that never resolved the call returns
+# to it. `republish` re-sends an active captain hold's needs-decision line to
+# the parent channel under its current occurrence key, so a secondmate's call
+# the parent no longer shows open gets its card back; in a main home it does
+# nothing. Neither touches a task that is not an active captain hold: each
+# refuses with exit 1. bin/fm-card-check.sh is their caller.
 #
 # `diverged` is the read-only guard over the seam between the two records of
 # one captain call. See "record divergence" beside command_diverged below.
@@ -3192,6 +3204,52 @@ command_answered_batch() {  # <origin-task-id>; "<key>\t<epoch>" lines on stdin
   return 0
 }
 
+# Put an active captain hold's card back in front of the captain (see the
+# header): restamp moves its raise time, republish re-sends its parent line.
+require_active_captain_hold() {  # <task-id>; sets show
+  local id=$1
+  task_show_or_fail "$id" "task $id is not in this home's backlog"
+  [ "$(show_field "$show" state)" != "done" ] || fail "task $id is closed"
+  [ "$(show_field_value "$show" hold_kind)" = captain ] \
+    && [ "$(show_field_value "$show" held)" = yes ] \
+    || fail "task $id is not an active captain hold"
+}
+
+command_restamp() {  # <task-id>
+  local id=${1:-} show hold_set
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  hold_set=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  case "$hold_set" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
+    *) fail "FM_CAPTAIN_HOLD_NOW must be a UTC YYYY-MM-DDTHH:MM:SSZ timestamp" ;;
+  esac
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  require_active_captain_hold "$id"
+  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" 2
+  task_show_or_fail "$id" "task $id disappeared while moving its hold-set stamp"
+  [ "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" = "$hold_set" ] \
+    || fail "task $id did not take its new hold-set stamp"
+  printf '%s\n' "$id"
+}
+
+command_republish() {  # <task-id>
+  local id=${1:-} show reason occurrence
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  require_active_captain_hold "$id"
+  reason=$(show_field_value "$(printf '%s\n' "$show" | fm_hold_reason_decode_stream)" hold_reason)
+  [ -n "$reason" ] || fail "task $id has no hold reason to publish"
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  publish_parent_hold "$id" "$occurrence" needs-decision "$reason" \
+    "$(show_field_value "$show" hold_until)"
+  [ "$PARENT_HOLD_PUBLISHED" = 1 ] || exit 1
+  printf '%s\n' "$id"
+}
+
 # A hold or answer changes what this home's published summary says about open
 # captain calls, so a successful one republishes it. The refresh is side-band
 # and best-effort: it can never change the hold's or answer's result.
@@ -3205,7 +3263,7 @@ run_then_refresh_home_summary() {  # <command-function> <args...>
 }
 
 case "${1:-}" in
-  hold|answer|answers|reconcile|reconcile-requests|withdraw) KICK_BOARD=1 ;;
+  hold|answer|answers|reconcile|reconcile-requests|withdraw|restamp|republish) KICK_BOARD=1 ;;
 esac
 case "${1:-}" in
   reconcile|reconcile-requests|settle-pr|withdraw) REFRESH_SUMMARY=1 ;;
@@ -3227,6 +3285,8 @@ case "${1:-}" in
   answered) shift; command_answered "$@" ;;
   answered-batch) shift; command_answered_batch "$@" ;;
   settled) shift; command_settled "$@" ;;
+  restamp) shift; command_restamp "$@" ;;
+  republish) shift; command_republish "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   withdraw) shift; command_withdraw "$@" ;;

@@ -5462,6 +5462,12 @@ EOF
         wake "$reason"
       fi
     fi
+    # One pass over this home's captain-call cards (bin/fm-card-check.sh owns
+    # the findings, repairs and record; a new finding lands in
+    # state/card-check.status, which the signal scan below wakes on).
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-card-check.sh" >/dev/null 2>&1 \
+      || triage_log "card-check: fm-card-check.sh pass failed"
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"
     if [ -n "$contribution_check_output" ]; then
