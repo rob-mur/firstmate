@@ -3,6 +3,7 @@
 #
 # Usage:
 #   fm-board-page.sh dir <page-id>
+#   fm-board-page.sh where <page-id>
 #   fm-board-page.sh open <page-id> --title <title> [--task <task-id>] [--replaces <session-url-or-id>]...
 #   fm-board-page.sh wait <page-id> [--timeout-s <seconds>]
 #   fm-board-page.sh reply <page-id> <text>
@@ -27,6 +28,11 @@
 #          Exit 3 when this home has no board ($FM_HOME/.lavish/bearings-board.html)
 #          and no parent board to use (below); the caller then runs its page
 #          standalone.
+# where    Print the folder of a registered page, $FM_HOME/.lavish/pages/<page-id>/,
+#          as the only stdout line, with nothing created or copied. Exit 1 when
+#          no page by that id is registered, and exit 3 when this home has no
+#          board and no parent board to use (below). The folder need not hold
+#          a page.html yet; a caller that needs the page checks for it there.
 # open     Register the page and ask the board to refresh, which lists it and
 #          shows it in place. Refused while the folder has no page.html, because
 #          the board loads the page as soon as the captain opens it. Prints the
@@ -228,6 +234,14 @@ cmd_dir() {
   need_id "${1-}"
   [ $# -eq 1 ] || usage
   page_dir "$1"
+}
+
+cmd_where() {
+  need_id "${1-}"
+  [ $# -eq 1 ] || usage
+  [ -f "$BOARD" ] || die "no bearings board in this home" 3
+  [ -f "$(record "$1")" ] || die "no registered page: $1"
+  printf '%s/%s\n' "$SERVED" "$1"
 }
 
 cmd_open() {
@@ -490,6 +504,7 @@ cmd_routed() {
 
 case "${1-}" in
   dir)     shift; cmd_dir "$@" ;;
+  where)   shift; cmd_where "$@" ;;
   open)    shift; cmd_open "$@" ;;
   wait)    shift; cmd_wait "$@" ;;
   reply)   shift; cmd_reply "$@" ;;

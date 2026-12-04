@@ -80,7 +80,19 @@
 # is the captain's own words. `--link <target>[ <label>]` adds one thing the
 # captain needs to click (repeatable, at most 8): an https URL, the board's own
 # http origin, or `page:<page-id>` for a live board page, with an optional
-# label after the first space. `--no-link` declares a call that truly has
+# label after the first space. Each `page:<page-id>` link must name a page
+# bin/fm-board-page.sh has registered (its `where` command), with a page.html in
+# its folder, or the hold is refused, naming the page. When the page's home
+# has a config/board-verdicts-command (docs/configuration.md "Board verdicts
+# command") naming the bearings `run` script just before `--verdicts`, the hold
+# also runs that script's own page check through bin/fm-board-page-check.py,
+# read-only and bounded by FM_CAPTAIN_HOLD_PAGE_CHECK_TIMEOUT seconds (default
+# 30), and refuses a page it faults, naming the page and its first fault; a
+# visual page passes. With no such config, script, or python3, or when the
+# check cannot run (the script does not load, the lint did not run, or it
+# times out), the page goes unchecked and only a missing page is refused; a
+# check that ran but decided nothing, or a page lookup that failed for another
+# reason, is noted on stderr. `--no-link` declares a call that truly has
 # nothing to click and cannot be combined with `--link`. The options and
 # `--free-text` form one group and the links and `--no-link` another: a hold
 # naming a group replaces that group, a hold naming neither keeps it, and a
@@ -1178,6 +1190,63 @@ rewrite_hold_header() {  # <task-id> <shown-body> <origin> <options-named-0-or-1
   rm -f -- "$tmp"
 }
 
+# The bearings run script a home's board verdicts command runs: the absolute
+# path just before --verdicts on its first command line, or nothing.
+board_run_script() {  # <board-verdicts-command-file>
+  local line run_words i script=''
+  [ -f "$1" ] || return 0
+  line=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" 2>/dev/null | head -n 1)
+  read -r -a run_words <<<"$line"
+  for ((i = 1; i < ${#run_words[@]}; i++)); do
+    [ "${run_words[$i]}" = --verdicts ] || continue
+    script=${run_words[$((i - 1))]}
+    script=${script#[\"\']}
+    script=${script%[\"\']}
+    break
+  done
+  case "$script" in
+    /*) [ -f "$script" ] && printf '%s\n' "$script" ;;
+  esac
+  return 0
+}
+
+# Refuses a page:<page-id> link whose page is missing or fails the board's own
+# page check; see the header. A check that cannot run decides nothing.
+check_hold_page() {  # <page-id>
+  local id=$1 folder rc home config script fault
+  folder=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-board-page.sh" where "$id" 2>/dev/null </dev/null)
+  rc=$?
+  case "$rc" in
+    0) ;;
+    1) fail "--link page:$id names no board page: it is not registered" ;;
+    3) fail "--link page:$id names no board page: this home has no bearings board" ;;
+    *)
+      printf 'fm-captain-hold: page:%s was not checked: the board page lookup failed (status %s)\n' "$id" "$rc" >&2
+      return 0 ;;
+  esac
+  [ -f "$folder/page.html" ] || fail "--link page:$id names no board page: its folder has no page.html"
+  home=${folder%/.lavish/pages/"$id"}
+  config="$home/config/board-verdicts-command"
+  [ "$home" != "$FM_HOME" ] || config="$CONFIG/board-verdicts-command"
+  script=$(board_run_script "$config")
+  [ -n "$script" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  # shellcheck source=bin/fm-timeout-lib.sh
+  declare -F fm_run_timed >/dev/null || . "$SCRIPT_DIR/fm-timeout-lib.sh" || return 0
+  fault=$(TUI_BOARD_HOME="$home" fm_run_timed "${FM_CAPTAIN_HOLD_PAGE_CHECK_TIMEOUT:-30}" \
+    python3 -B -I "$SCRIPT_DIR/fm-board-page-check.py" "$script" "$id" </dev/null 2>/dev/null)
+  rc=$?
+  fault=$(printf '%s\n' "$fault" | head -n 1)
+  case "$rc" in
+    0) ;;
+    1) fail "--link page:$id fails the board page check (${fault:-it fails its check})" ;;
+    124) printf 'fm-captain-hold: page:%s was not text-checked: the board page check timed out\n' "$id" >&2 ;;
+    *) printf 'fm-captain-hold: page:%s was not text-checked: %s\n' "$id" "${fault:-the board page check did not run (status $rc)}" >&2 ;;
+  esac
+  return 0
+}
+
 HOLD_OPTION_LINES=''
 HOLD_LINK_LINES=''
 
@@ -1217,6 +1286,12 @@ stage_hold_choices() {  # <free-text-0-or-1> <no-link-0-or-1>; reads HOLD_OPTION
       fail "--link target must be an https URL, the board's own origin, or page:<page-id>: $target"
     fi
     HOLD_LINK_LINES+="${HOLD_LINK_LINES:+$'\n'}Captain hold link: $arg"
+  done
+  for arg in ${HOLD_LINK_ARGS[@]+"${HOLD_LINK_ARGS[@]}"}; do
+    target=${arg%% *}
+    case "$target" in
+      page:*) check_hold_page "${target#page:}" ;;
+    esac
   done
   if [ "$no_link" = 1 ]; then
     [ "$count" -eq 0 ] || fail "--no-link cannot be combined with --link"
