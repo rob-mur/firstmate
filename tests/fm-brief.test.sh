@@ -1254,6 +1254,33 @@ test_ship_and_scout_needs_decision_must_be_a_question() {
   pass "fm-brief.sh: ship and scout rule 6 say a needs-decision must be a question"
 }
 
+test_ship_and_scout_captain_run_step_is_one_command() {
+  local home kind id brief
+  home="$TMP_ROOT/captain-run-step-home"
+  mkdir -p "$home/data"
+
+  for kind in ship scout; do
+    id="brief-captain-run-step-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode local-only >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_present "$brief" "$kind brief was not scaffolded"
+    assert_grep 'asks the captain to run a command or script, check whether you can run that step yourself with the access you already have' "$brief" \
+      "$kind brief does not make the worker try a captain-run step itself first"
+    # shellcheck disable=SC2016  # single quotes are deliberate: backticks stay literal
+    assert_grep 'write one script in your worktree with preflight checks and a `--dry-run` mode' "$brief" \
+      "$kind brief does not ask for one script with preflight checks and a dry-run mode"
+    assert_grep 'the single command line that runs it and the output the captain should expect' "$brief" \
+      "$kind brief does not put one command line and its expected output on the card"
+    assert_grep 'Secret values, tokens, and account logins stay with the captain' "$brief" \
+      "$kind brief does not keep secrets, tokens, and logins with the captain"
+  done
+  pass "fm-brief.sh: ship and scout briefs turn a captain-run step into one ready command"
+}
+
 test_scout_and_secondmate_load_decision_hold_policy() {
   local home scout charter
   home="$TMP_ROOT/decision-policy-home"
@@ -1999,6 +2026,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds
 test_ship_and_scout_teach_validation_round_pause
 test_ship_and_scout_needs_decision_must_be_a_question
+test_ship_and_scout_captain_run_step_is_one_command
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold
