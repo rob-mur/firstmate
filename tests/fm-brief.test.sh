@@ -647,6 +647,21 @@ test_ship_project_memory_wording() {
   pass "fm-brief.sh: ship project-memory wording bounds edits to corrections of wrong information"
 }
 
+test_ship_brief_checks_ralph_steps_before_ready() {
+  local home id brief
+  home="$TMP_ROOT/ralph-steps-home"
+  mkdir -p "$home/data"
+  id="brief-ralph-c1"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode direct-PR >/dev/null 2>&1
+  brief="$home/data/$id/brief.md"
+  assert_present "$brief" "brief was not scaffolded"
+  assert_grep "run \`'$ROOT/bin/fm-ralph-steps.sh' --description <file> --evidence <file>...\`" "$brief" \
+    "ship brief does not run the ralph step check before a ready report"
+  assert_grep "never in a \`done:\` or ready line" "$brief" \
+    "ship brief lets a ralph MR with a missing step be reported ready"
+  pass "fm-brief.sh: ship brief checks a ralph MR's QA, break and /pr results before a ready report"
+}
+
 test_herdr_lab_contract_is_explicit_and_complete() {
   local home id brief
   home="$TMP_ROOT/herdr-lab-home"
@@ -1878,6 +1893,7 @@ test_no_mistakes_dod_green_detection
 test_pr_based_dod_requires_non_draft
 test_ask_user_escalation_format
 test_ship_project_memory_wording
+test_ship_brief_checks_ralph_steps_before_ready
 test_herdr_lab_contract_is_explicit_and_complete
 test_herdr_lab_contract_quotes_foreign_firstmate_path
 test_herdr_lab_omission_is_loud_for_ship_and_scout
