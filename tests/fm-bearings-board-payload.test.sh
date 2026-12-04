@@ -1222,6 +1222,30 @@ test_a_recorded_option_marked_recommended_is_the_card_recommendation() {
   pass "a recorded hold option marked (recommended) is the card recommendation"
 }
 
+test_a_recorded_recommended_marker_survives_a_reason_that_letters_its_options() {
+  local snap="$TMP_ROOT/rec-lettered.json" p
+  fresh_homes rec-lettered
+  write_snapshot "$TMP_ROOT/rec-lettered-base.json"
+  # The reason letters its options as "a) ... b) ...", so the card takes its
+  # labels from the reason; the recorded "(recommended)" marker on option a
+  # still makes a the card recommendation.
+  jq '.decisions_open = [
+        {id: "gpu", key: "gpu", verb: "captain-hold", owner: "(main)", title: "GPU runner budget",
+         reason: "The GPU runner is over budget. Cap it or add one? a) Cap the existing GPU runner b) Add a second runner. Recommended: a",
+         choices: {options: [{value: "a", label: "Cap the existing GPU runner (recommended)"}, {value: "b", label: "Add a second runner"}]}},
+        {id: "nor", key: "nor", verb: "captain-hold", owner: "(main)", title: "Unmarked pick",
+         reason: "Which runner? a) Keep one b) Add one",
+         choices: {options: [{value: "a", label: "Keep one"}, {value: "b", label: "Add one"}]}}]' \
+    "$TMP_ROOT/rec-lettered-base.json" > "$snap"
+  p=$("$GEN" --snapshot "$snap") || fail "the generator failed"
+  card() { jq -c --arg k "$1" '.captains_call[] | select(.key == $k)' <<<"$p"; }
+  assert_equals "a" "$(card gpu | jq -r .recommend_value)" "a recorded (recommended) option lost its mark when the reason lettered the options"
+  assert_equals "null" "$(card nor | jq -r .recommend_value)" "an unmarked lettered card gained a recommendation"
+  printf '%s\n' "$p" > "$TMP_ROOT/rec-lettered-payload.json"
+  validates "$TMP_ROOT/rec-lettered-payload.json" || fail "a lettered recommended payload did not satisfy the board validator"
+  pass "a recorded (recommended) marker survives a reason that letters its options"
+}
+
 test_an_a_recommended_hold_with_recorded_labels_is_the_recommendation() {
   local snap="$TMP_ROOT/a-rec-held.json" p
   fresh_homes a-rec-held
@@ -2989,6 +3013,7 @@ fm_test_run \
   test_options_marked_after_their_text_are_the_card_choices \
   test_a_last_option_ends_at_a_dash_before_links \
   test_a_recorded_option_marked_recommended_is_the_card_recommendation \
+  test_a_recorded_recommended_marker_survives_a_reason_that_letters_its_options \
   test_an_a_recommended_hold_with_recorded_labels_is_the_recommendation \
   test_a_hold_the_captain_parked_waits_even_when_its_reason_asks_a_question \
   test_a_card_heading_is_one_short_asking_sentence_without_correlation_ids \
