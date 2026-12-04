@@ -539,6 +539,7 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && { [ ! -x $(shell_quote "$FM_ROOT/bin/fm-board-refresh.sh") ] || FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-board-refresh.sh") --kick-decision $STATUS_FILE >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 INBOX_TAKE=$(shell_quote "$FM_ROOT/bin/fm-task-inbox-take.sh")
+RALPH_STEPS=$(shell_quote "$FM_ROOT/bin/fm-ralph-steps.sh")
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
@@ -1060,6 +1061,8 @@ $RULE1
    Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
    https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
    copies that URL from your line rather than assembling one.
+   Before you report a PR or MR that the ralph loop made as ready or for review, save its description, its comments and the ralph run summary to files and run \`$RALPH_STEPS --description <file> --evidence <file>...\`.
+   If it prints \`incomplete:\`, run each step it names (QA, break, /pr) and check again; name any step still without a result in a \`needs-decision\` line, never in a \`done:\` or ready line.
    A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
    turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
 $CREWMATE_PAUSE_INSTRUCTIONS
