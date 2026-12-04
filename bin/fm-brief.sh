@@ -933,6 +933,13 @@ IFS= read -r -d '' NEEDS_DECISION_RULE <<'EOF' || true
    Secret values, tokens, and account logins stay with the captain: the script reads them from the captain's environment or asks for them when run, never contains one, and the line never asks the captain to paste one to you.
 EOF
 NEEDS_DECISION_RULE=${NEEDS_DECISION_RULE%$'\n'}
+# The standing-rule lookup (bin/fm-standing-rules.sh header owns matching) runs
+# before every needs-decision, so a recorded captain rule is read before asking.
+STANDING_RULES="FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-standing-rules.sh")"
+NEEDS_DECISION_RULE="$NEEDS_DECISION_RULE
+   Before raising a needs-decision, run $STANDING_RULES --action '<your question>' --project $(shell_quote "$REPO") and read every rule it lists.
+   If a listed rule names this concrete action for this project, act under it and report the outcome instead of asking; otherwise raise the question.
+   A loose match never skips the question, and merges and destructive, irreversible, or security-sensitive actions still need firstmate's reply."
 
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.

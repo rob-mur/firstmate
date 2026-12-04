@@ -23,7 +23,8 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--gates <work-item>] \
 #     [--until YYYY-MM-DD] \
-#     [--option <value>[=<label>]]... [--free-text] [--link <target>[ <label>]]... [--no-link]
+#     [--option <value>[=<label>]]... [--free-text] [--link <target>[ <label>]]... [--no-link] \
+#     [--rules-checked]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -101,6 +102,17 @@
 # link:`, or `Captain hold no link:` line beside the hold-set stamp, and every
 # value is validated before the backlog is touched.
 # bin/fm-bearings-board.sh refuses a decision card that lacks either group.
+# Before it raises a new card, `hold` looks up the captain's recorded rules
+# with bin/fm-standing-rules.sh (that script owns the matching), using the
+# title and reason as the action and --repo (else the task's repo) as the
+# project. When any rule may cover the card, it refuses with exit 4 before the
+# backlog is touched and prints those rules: if one names this concrete action,
+# act under it and report the outcome instead of raising the card; otherwise
+# re-run with `--rules-checked`. A loose match never skips a card, and merges,
+# destructive, irreversible, and security-sensitive actions still follow
+# AGENTS.md. The lookup is skipped for a task already under an active captain
+# hold, for an `--until` deferral, and with `--rules-checked`; a lookup that
+# cannot run is noted on stderr and the card is raised.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
@@ -1117,6 +1129,28 @@ refuse_second_gate() {  # <task-id> <work-item>
   done < <(printf '%s\n' "$listing" | grep -E '^  [A-Za-z0-9._-]+,')
 }
 
+refuse_standing_rule_match() {  # <task-id> <title> <reason> <repo>
+  local id=$1 title=$2 reason=$3 repo=$4 rules rc=0
+  if task_show "$id"; then
+    [ "$(show_field_value "$TASK_SHOW_OUTPUT" hold_kind)" != captain ] \
+      || [ "$(show_field_value "$TASK_SHOW_OUTPUT" held)" != yes ] || return 0
+    [ -n "$repo" ] || repo=$(show_field_value "$TASK_SHOW_OUTPUT" repo)
+    [ -n "$title" ] || title=$(show_field_value "$TASK_SHOW_OUTPUT" title)
+  fi
+  rules=$(FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-standing-rules.sh" \
+    --action "$title $reason" ${repo:+--project "$repo"} 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    3) return 0 ;;
+    *) printf 'fm-captain-hold: note: the standing-rule lookup did not run, so the card is raised unchecked: %s\n' "${rules%%$'\n'*}" >&2
+       return 0 ;;
+  esac
+  printf '%s\n' "fm-captain-hold: the captain's recorded rules may already cover $id; read them before raising the card:" "$rules" \
+    "If a rule names this concrete action for this project, act under it and report the outcome instead of raising the card." \
+    "Otherwise re-run the same hold with --rules-checked. A loose match never skips a card; merges, destructive, irreversible, and security-sensitive actions still follow AGENTS.md." >&2
+  exit 4
+}
+
 task_identity() {
   local id=$1
   if task_show "$id"; then
@@ -1502,7 +1536,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' gates='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' existing_reason='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local free_text=0 no_link=0 options_named=0 links_named=0
+  local free_text=0 no_link=0 options_named=0 links_named=0 rules_checked=0
   HOLD_OPTION_ARGS=()
   HOLD_LINK_ARGS=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -1519,6 +1553,7 @@ command_hold() {
       --free-text) free_text=1; options_named=1 ;;
       --link) shift; [ "$#" -gt 0 ] || { usage >&2; exit 2; }; HOLD_LINK_ARGS+=("$1"); links_named=1 ;;
       --no-link) no_link=1; links_named=1 ;;
+      --rules-checked) rules_checked=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -1549,6 +1584,7 @@ command_hold() {
   # held as the work item itself, so a hold that already gates it still counts.
   [ -z "$gates" ] || gates=$(task_identity "$gates") || exit $?
   refuse_second_gate "$id" "${gates:-$id}"
+  [ "$rules_checked" = 1 ] || [ -n "$until" ] || refuse_standing_rule_match "$id" "$title" "$reason" "$repo"
   if task_show "$id"; then
     show=$TASK_SHOW_OUTPUT
     state=$(show_field "$show" state)
