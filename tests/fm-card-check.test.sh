@@ -126,7 +126,7 @@ test_answer_inside_grace_or_before_the_raise_is_not_a_finding() {
   hold "$home" fresh-answer
   with_outbox "$home"
   answer_on_board "$home" fresh-answer
-  out=$(FM_CARD_CHECK_ANSWER_GRACE=$((4 * 3600)) in_home "$home" env FM_CARD_CHECK_NOW=$NOW "$CHECK") \
+  out=$(FM_CARD_CHECK_ANSWER_GRACE=$((4 * 3600)) in_home "$home" env FM_CARD_CHECK_NOW="$NOW" "$CHECK") \
     || fail "the card check failed"
   assert_equals "" "$out" "an answer inside the grace window was flagged"
   jq -cn '{at: "2026-12-04T11:00:00Z", kind: "answer", key: "fresh-answer", option: "yes"}' > "$home/board/outbox.jsonl"
