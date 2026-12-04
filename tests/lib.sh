@@ -124,6 +124,18 @@ done_keep = 10
 TOML
 }
 
+# Gives a fixture home a bearings board and one live page registered as
+# bin/fm-board-page.sh registers it, with page.html holding <html>, so a hold
+# may link page:<page-id>.
+fm_test_board_page() {  # <home> <page-id> [page.html text]
+  local home=$1 id=$2
+  mkdir -p "$home/.lavish/pages/$id" "$home/state/pages/$id/inbox/handled"
+  [ -f "$home/.lavish/bearings-board.html" ] || printf '<html></html>\n' >"$home/.lavish/bearings-board.html"
+  printf '%s\n' "${3:-<html><body><p>The plan.</p></body></html>}" >"$home/.lavish/pages/$id/page.html"
+  jq -n --arg id "$id" '{id: $id, title: $id, opened: 0, state: "live", replaces: [], task: ""}' \
+    >"$home/state/pages/$id/page.json"
+}
+
 # Resolve the repo root from this library's own location. Consumed by sourcing
 # test files, not by this library, so it reads as "unused" here.
 # shellcheck disable=SC2034

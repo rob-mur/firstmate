@@ -2373,6 +2373,11 @@ When the file is absent or has no command line, nothing runs.
 A command that fails or times out never fails the refresh, and the first failure of an episode is logged once in `state/.board-refresh.log`.
 The script's header owns the timeout, the failure log, and how republished verdicts count as a change.
 
+`bin/fm-captain-hold.sh hold` also reads this file, from the home whose board shows the page, to find the bearings `run` script: the absolute path just before `--verdicts`.
+It loads that script read-only through `bin/fm-board-page-check.py` and refuses a hold whose `page:` link fails the board's own page check.
+With no file, no such path, or a check that cannot run, the hold skips that text check and still refuses a page that is not on the board.
+`bin/fm-captain-hold.sh`'s header owns the refusal wording and the check's timeout.
+
 ## Home brief include (config/brief-include.md)
 
 The optional local, gitignored `config/brief-include.md` adds standing worker instructions to every ship and scout brief.
