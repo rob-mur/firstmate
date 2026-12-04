@@ -3226,6 +3226,7 @@ test_hold_records_options_and_links() {
   local home id choices show
   home=$(make_home hold-choices)
   id=sample-route-pick
+  fm_test_board_page "$home" sample-grill
   run_captain "$home" hold "$id" --title "Pick the sample route" \
     --reason "captain route choice pending" --repo sample \
     --option "north=Take the north route" --option south \
@@ -3290,6 +3291,166 @@ test_hold_refuses_malformed_choices() {
   assert_contains "$(tasks_in "$home" show "$id" 2>&1 || true)" "NOT_FOUND" \
     "a refused hold still created its task"
   pass "a hold refuses malformed options and links before touching the backlog"
+}
+
+# A fake bearings run script for the hold's page check: its check_page reads
+# the page from TUI_BOARD_HOME and answers by the page's text, as the board's
+# own check would: VISUAL is a visual page (None), BOOM raises, SLEEP outlasts
+# the timeout, FAULT has a fault, and anything else passes. With no lint file
+# beside it the lint did not run, so its faults are None.
+make_fake_bearings_run() {  # <home> -> the run script's path
+  local dir="$1/bearings"
+  mkdir -p "$dir"
+  printf '# the page builder\n' >"$dir/pages.py"
+  printf '#!/bin/sh\nexit 0\n' >"$dir/lint"
+  cat >"$dir/run" <<'PY'
+#!/usr/bin/env python3
+import os
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = os.environ.get("TUI_BOARD_HOME", "/nonexistent")
+LINT = HERE / "lint"
+
+
+def check_page(pid, code):
+    assert code == "# the page builder\n"
+    text = (Path(HOME) / ".lavish" / "pages" / pid / "page.html").read_text()
+    if "VISUAL" in text:
+        return None
+    if "BOOM" in text:
+        raise RuntimeError("the prototype changed")
+    if "SLEEP" in text:
+        time.sleep(20)
+    if not LINT.is_file():
+        return {"faults": None}
+    if "FAULT" in text:
+        return {"faults": {"b2": ["the line 'some 40 pages' has a vague figure", "a second fault"]}}
+    return {"faults": {}}
+
+
+if __name__ == "__main__":
+    raise SystemExit("run as a script")
+PY
+  # shellcheck disable=SC2016 # $FM_HOME is for the command line to expand, not this one
+  printf '# Recompute the board verdicts.\nTUI_BOARD_HOME="$FM_HOME" %s --verdicts\n' "$dir/run" \
+    >"$1/config/board-verdicts-command"
+  printf '%s\n' "$dir/run"
+}
+
+# A page:<page-id> link must name a registered board page with a page.html, and
+# that page must pass the board's own page check; a refusal names the page and
+# its first fault, and leaves the task unheld.
+test_hold_checks_each_linked_board_page() {
+  local home id err
+  home=$(make_home hold-page-check)
+  id=sample-page-call
+  make_fake_bearings_run "$home" >/dev/null
+  fm_test_board_page "$home" good-plan
+  fm_test_board_page "$home" bad-plan '<html><body><p>FAULT</p></body></html>'
+  fm_test_board_page "$home" visual-plan '<html><body>VISUAL FAULT</body></html>'
+  fm_test_board_page "$home" bare-plan
+  rm -f "$home/.lavish/pages/bare-plan/page.html"
+  err="$home/hold.err"
+
+  if run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
+      --option a --link "page:missing-plan The plan" >/dev/null 2>"$err"; then
+    fail "hold accepted a link to an unregistered page"
+  fi
+  assert_equals "$(cat "$err")" \
+    "fm-captain-hold: --link page:missing-plan names no board page: it is not registered" \
+    "the refusal of an unregistered page is not one plain line naming it"
+  if run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
+      --option a --link "page:bare-plan" >/dev/null 2>"$err"; then
+    fail "hold accepted a link to a page with no page.html"
+  fi
+  assert_equals "$(cat "$err")" \
+    "fm-captain-hold: --link page:bare-plan names no board page: its folder has no page.html" \
+    "the refusal of a page with no page.html is not one plain line naming it"
+  if run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
+      --option a --link "page:good-plan" --link "page:bad-plan Bad plan" >/dev/null 2>"$err"; then
+    fail "hold accepted a link to a page that fails its check"
+  fi
+  assert_equals "$(cat "$err")" \
+    "fm-captain-hold: --link page:bad-plan fails the board page check (b2: the line 'some 40 pages' has a vague figure)" \
+    "the refusal of a failing page does not name the page and its first fault"
+  assert_contains "$(tasks_in "$home" show "$id" 2>&1 || true)" "NOT_FOUND" \
+    "a refused page link still created the held task"
+
+  run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
+    --option a --link "page:good-plan" --link "page:visual-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a passing page and a visual page: $(cat "$err")"
+  assert_equals "$(cat "$err")" "" "a passing hold printed a note"
+  assert_equals "$(hold_choices "$home" "$id" | jq -c '[.links[].target]')" '["page:good-plan","page:visual-plan"]' \
+    "the held task did not record its page links"
+  if run_captain "$home" hold "$id" --reason "which plan now?" --link "page:bad-plan" >/dev/null 2>"$err"; then
+    fail "a re-hold accepted a link to a page that fails its check"
+  fi
+  assert_equals "$(hold_choices "$home" "$id" | jq -c '[.links[].target]')" '["page:good-plan","page:visual-plan"]' \
+    "a refused re-hold changed the recorded links"
+  [ ! -e "$home/bearings/__pycache__" ] || fail "the page check wrote bytecode beside the run script"
+  pass "a hold refuses a missing or failing board page and accepts a passing or visual one"
+}
+
+# When the board's check cannot decide, the hold goes ahead without it and
+# still refuses a missing page: no lint, no config, a run script that does not
+# load, a check that raises, or one that outlasts the timeout.
+test_hold_page_check_skips_when_it_cannot_run() {
+  local home id err run
+  home=$(make_home hold-page-check-skip)
+  id=sample-skip-call
+  run=$(make_fake_bearings_run "$home")
+  fm_test_board_page "$home" bad-plan '<html><body><p>FAULT</p></body></html>'
+  fm_test_board_page "$home" boom-plan '<html><body><p>BOOM FAULT</p></body></html>'
+  fm_test_board_page "$home" slow-plan '<html><body><p>SLEEP FAULT</p></body></html>'
+  err="$home/hold.err"
+
+  rm -f "$home/bearings/lint"
+  run_captain "$home" hold "$id-lint" --title "No lint" --reason "which plan?" --repo sample \
+    --option a --link "page:bad-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a page while the lint is not installed: $(cat "$err")"
+  assert_equals "$(cat "$err")" "fm-captain-hold: page:bad-plan was not text-checked: the board page lint did not run" \
+    "a hold with no lint did not note the unchecked page"
+  if run_captain "$home" hold "$id-lint-missing" --title "No lint" --reason "which plan?" --repo sample \
+      --option a --link "page:missing-plan" >/dev/null 2>&1; then
+    fail "hold accepted a missing page while the lint is not installed"
+  fi
+  printf '#!/bin/sh\nexit 0\n' >"$home/bearings/lint"
+
+  run_captain "$home" hold "$id-boom" --title "Check raises" --reason "which plan?" --repo sample \
+    --option a --link "page:boom-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a page whose check raised: $(cat "$err")"
+  assert_grep "page:boom-plan was not text-checked: the board page check did not run" "$err" \
+    "a check that raised was not noted"
+
+  FM_CAPTAIN_HOLD_PAGE_CHECK_TIMEOUT=1 run_captain "$home" hold "$id-slow" --title "Slow check" \
+    --reason "which plan?" --repo sample --option a --link "page:slow-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a page whose check timed out: $(cat "$err")"
+  assert_grep "page:slow-plan was not text-checked: the board page check timed out" "$err" \
+    "a check that timed out was not noted"
+
+  printf 'this is not python (\n' >"$run"
+  run_captain "$home" hold "$id-load" --title "No load" --reason "which plan?" --repo sample \
+    --option a --link "page:bad-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a page while the run script does not load: $(cat "$err")"
+  assert_grep "page:bad-plan was not text-checked: the board run script does not load" "$err" \
+    "a run script that does not load was not noted"
+  if run_captain "$home" hold "$id-load-missing" --title "No load" --reason "which plan?" --repo sample \
+      --option a --link "page:missing-plan" >/dev/null 2>&1; then
+    fail "hold accepted a missing page while the run script does not load"
+  fi
+
+  rm -f "$home/config/board-verdicts-command"
+  run_captain "$home" hold "$id-config" --title "No config" --reason "which plan?" --repo sample \
+    --option a --link "page:bad-plan" >/dev/null 2>"$err" \
+    || fail "hold refused a page with no board verdicts command: $(cat "$err")"
+  assert_equals "$(cat "$err")" "" "a hold with no board verdicts command printed a note"
+  if run_captain "$home" hold "$id-config-missing" --title "No config" --reason "which plan?" --repo sample \
+      --option a --link "page:missing-plan" >/dev/null 2>&1; then
+    fail "hold accepted a missing page with no board verdicts command"
+  fi
+  pass "a hold skips the board page check it cannot run and still refuses a missing page"
 }
 
 # An active hold re-held with the same reason keeps its set time, while a new
@@ -3467,6 +3628,8 @@ test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
 test_hold_refuses_a_second_open_hold_gating_one_work_item
 test_hold_records_options_and_links
 test_hold_refuses_malformed_choices
+test_hold_checks_each_linked_board_page
+test_hold_page_check_skips_when_it_cannot_run
 test_active_rehold_moves_set_time_only_for_a_new_reason
 test_new_hold_lifecycle_starts_without_old_choices
 test_bearings_carries_hold_answers_and_notes

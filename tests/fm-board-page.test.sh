@@ -181,6 +181,32 @@ test_bad_page_ids_are_refused() {
   pass "dir and open refuse ids that are not slugs and pages without a title"
 }
 
+# where prints a registered page's folder and changes nothing; it exits 1 for
+# a page not registered and 3 with no board, and a secondmate home finds a page
+# on its parent's board.
+test_where_names_a_registered_pages_folder_and_changes_nothing() {
+  local home mate dir rc
+  home=$(make_home where)
+  show "$home" plan-page --title "Plan" >/dev/null || fail "open failed"
+  rm -f "$home/refreshed"
+  dir=$(in_home "$home" "$PAGE" where plan-page) || fail "where failed for a registered page"
+  assert_equals "$home/.lavish/pages/plan-page" "$dir" "where did not print the page folder"
+  in_home "$home" "$PAGE" where no-page >/dev/null 2>&1
+  rc=$?
+  assert_equals 1 "$rc" "where for a page not registered did not exit 1"
+  [ ! -e "$home/.lavish/pages/no-page" ] || fail "where created a folder for a page not registered"
+  [ ! -e "$home/refreshed" ] || fail "where asked the board to refresh"
+  in_home "$home" "$PAGE" where "../x" >/dev/null 2>&1 && fail "where accepted a path id"
+  mate=$(make_home where-mate --no-board)
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$mate/.fm-secondmate-parent"
+  assert_equals "$dir" "$(in_home "$mate" "$PAGE" where plan-page)" "where in a secondmate home did not find the parent board's page"
+  rm -f "$home/.lavish/bearings-board.html"
+  in_home "$home" "$PAGE" where plan-page >/dev/null 2>&1
+  rc=$?
+  assert_equals 3 "$rc" "where with no board did not exit 3"
+  pass "where prints a registered page's folder, changes nothing, and exits 1 or 3 when it cannot"
+}
+
 test_route_delivers_each_action_once_and_wait_prints_it() {
   local home out
   home=$(make_home route)
@@ -571,6 +597,7 @@ fm_test_run \
   test_a_secondmate_page_goes_on_its_parent_board \
   test_a_secondmate_page_gets_its_parent_homes_own_relay \
   test_bad_page_ids_are_refused \
+  test_where_names_a_registered_pages_folder_and_changes_nothing \
   test_route_delivers_each_action_once_and_wait_prints_it \
   test_routed_reports_only_fully_delivered_lines \
   test_route_steers_the_live_owning_task_once \
