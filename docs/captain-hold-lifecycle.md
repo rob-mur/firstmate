@@ -62,6 +62,10 @@ It works in this order:
 
 Publishing the stamp first ensures a snapshot cannot observe a newly captain-held task without the timestamp that defines its age.
 
+Before step 1, a hold that is not already an active captain hold and has no `--until` runs the standing-rule lookup (`bin/fm-standing-rules.sh`) on its title and reason.
+When the lookup lists a rule, `hold` prints it and exits 4 without creating anything; the caller acts under a rule that names that concrete action, or re-runs with `--rules-checked`.
+A lookup that cannot run never blocks the card: `hold` prints a note and continues.
+
 Repeat and edge cases:
 
 - Retries of an active hold with the same reason preserve its hold-set timestamp; a new reason stamps the current time.
