@@ -92,6 +92,7 @@
 # any refused pre-update guard stops before the update.
 # Updating a green BEHIND GitHub PR requires explicit --update-branch consent on the
 # authorized merge request; without it, refusal leaves the source branch alone.
+# The Forgejo paragraph below owns its Forgejo reading; GitLab refuses the flag.
 # Consent includes retaining the update if checks on the new head later fail.
 # With that opt-in, any merge method may update the branch.
 # A supplied --expected-head remains pinned through the update: the source
@@ -197,6 +198,26 @@
 # argument beyond a merge method is refused rather than silently dropped,
 # because there is no established translation from a gh/glab-style flag into
 # a Forgejo API field yet.
+# A Forgejo pull request is behind its base when its merge_base differs from
+# its base.sha, the base branch tip. Without --update-branch that reading
+# changes nothing: Forgejo itself refuses a behind merge only under branch
+# protection that blocks outdated branches, and that refusal then names the
+# opt-in. With --update-branch, a behind pull request that passes every
+# condition above is updated under the same authority and locks as on GitHub,
+# through POST /repos/{owner}/{repo}/pulls/{n}/update?style=merge, which merges
+# the base into the source branch server side, matching GitHub's default.
+# Unlike GitHub's, that endpoint takes no expected head, so the update is
+# bound after the fact instead: the new head must be a commit whose parents
+# include the verified old head, or the request refuses without merging (the
+# update remains, as consent includes). A response body carrying an error
+# message stops at once; otherwise the same shared polling budget repeats the
+# full preflight until the new head appears, reads up to date, and has a
+# successful combined status. No pr_head is recorded, because a Forgejo task
+# never records one (bin/fm-pr-check.sh); the merge binds to the new head
+# through head_commit_id. Pending or not yet reported CI,
+# mergeable still false while Forgejo recomputes it, and a merge_base not yet
+# recomputed are awaited; any other refusal stops the wait at once, and
+# --expected-head stays pinned exactly as on GitHub.
 #
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
@@ -398,8 +419,8 @@ while [ "$#" -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ "$UPDATE_BRANCH" = true ] && [ "$PROVIDER" != github ]; then
-  echo "error: --update-branch applies only to GitHub" >&2
+if [ "$UPDATE_BRANCH" = true ] && [ "$PROVIDER" != github ] && [ "$PROVIDER" != forgejo ]; then
+  echo "error: --update-branch applies only to GitHub and Forgejo" >&2
   exit 2
 fi
 if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
@@ -924,6 +945,13 @@ FIELDS
 # Forgejo has no merge-queue or scheduled-merge concept to detect, so unlike
 # GitHub and GitLab this never sets an async/queued signal: every accepted
 # Forgejo merge here is immediate. Shares FM_PR_MERGE_HEAD, declared above.
+# For forgejo_update_behind_branch it also leaves the live head it read (empty
+# when unreadable), whether the pull request is behind its base (true, false,
+# or empty when unreadable), and whether any refusal is one an updated head
+# cannot outwait.
+FM_PR_FORGEJO_LIVE_HEAD=
+FM_PR_FORGEJO_BEHIND=
+FM_PR_FORGEJO_OTHER_REFUSAL=false
 
 # forgejo_tree_entries <sha>: one "<path><TAB><type><TAB><sha>" line per entry
 # of the git tree at <sha> (a commit's root tree, or a tree object), read
@@ -966,9 +994,12 @@ forgejo_workflow_dir() {
 forgejo_verify_mergeable() {
   local pr_json status_json fields line
   local total=0 named=0 refusals=''
-  local state='' mergeable='' draft='' live_head='' base_sha='' ci_state='' page_state='' page_count='' page=1
+  local state='' mergeable='' draft='' live_head='' base_sha='' merge_base='' ci_state='' page_state='' page_count='' page=1
   local ci_reading='' sha workflow_dir
 
+  FM_PR_FORGEJO_LIVE_HEAD=
+  FM_PR_FORGEJO_BEHIND=
+  FM_PR_FORGEJO_OTHER_REFUSAL=false
   if ! pr_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
       "/repos/{owner}/{repo}/pulls/$PR_NUMBER" 2>/dev/null) || [ -z "$pr_json" ]; then
     echo "error: could not read the Forgejo pull request state before merging" >&2
@@ -980,7 +1011,8 @@ forgejo_verify_mergeable() {
         "mergeable=" + (.mergeable | tostring),
         "draft=" + (.draft | tostring),
         "head=" + ((.head.sha // "") | tostring),
-        "base=" + ((.base.sha // "") | tostring)
+        "base=" + ((.base.sha // "") | tostring),
+        "merge_base=" + ((.merge_base // "") | tostring)
       else
         error("pull request payload is not an object")
       end' 2>/dev/null); then
@@ -995,13 +1027,14 @@ forgejo_verify_mergeable() {
       draft=*) draft=${line#draft=} ;;
       head=*) live_head=${line#head=} ;;
       base=*) base_sha=${line#base=} ;;
+      merge_base=*) merge_base=${line#merge_base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 5 ] || [ "$total" -ne 5 ]; then
+  if [ "$named" -ne 6 ] || [ "$total" -ne 6 ]; then
     echo "error: could not read the Forgejo pull request state before merging" >&2
     return 1
   fi
@@ -1009,6 +1042,14 @@ FIELDS
   if ! fm_pr_head_valid "$live_head"; then
     echo "error: could not read the Forgejo pull request head commit before merging" >&2
     return 1
+  fi
+  FM_PR_FORGEJO_LIVE_HEAD=$live_head
+  if fm_pr_head_valid "$merge_base" && fm_pr_head_valid "$base_sha"; then
+    if [ "$merge_base" = "$base_sha" ]; then
+      FM_PR_FORGEJO_BEHIND=false
+    else
+      FM_PR_FORGEJO_BEHIND=true
+    fi
   fi
   if [ -n "$RECORDED_HEAD" ] && [ "$RECORDED_HEAD" != "$live_head" ]; then
     printf 'notice: recorded head %s disagrees with the live head %s; verifying the live head\n' \
@@ -1059,17 +1100,32 @@ FIELDS
     fi
   done
 
-  [ "$state" = open ] \
-    || refusals="$refusals  - state is \"${state:-unreadable}\", not open
+  # Only the reading that comes up up-to-date is ever trusted, so an update
+  # request names an unreadable one rather than guessing.
+  if [ "$UPDATE_BRANCH" = true ] && [ -z "$FM_PR_FORGEJO_BEHIND" ]; then
+    FM_PR_FORGEJO_OTHER_REFUSAL=true
+    refusals="$refusals  - whether the pull request is behind its base could not be read (merge_base \"${merge_base:-unreadable}\", base \"${base_sha:-unreadable}\")
 "
-  [ "$mergeable" = true ] \
-    || refusals="$refusals  - mergeable is \"${mergeable:-unreadable}\", not true
+  fi
+  if [ "$state" != open ]; then
+    FM_PR_FORGEJO_OTHER_REFUSAL=true
+    refusals="$refusals  - state is \"${state:-unreadable}\", not open
 "
+  fi
+  # mergeable reads false for a while after a push as Forgejo recomputes it,
+  # so false alone is one an updated head can outwait; unreadable is not.
+  if [ "$mergeable" != true ]; then
+    [ "$mergeable" = false ] || FM_PR_FORGEJO_OTHER_REFUSAL=true
+    refusals="$refusals  - mergeable is \"${mergeable:-unreadable}\", not true
+"
+  fi
   # Only a positive draft reading refuses: an instance too old to report the
   # field still refuses a work-in-progress merge server side.
-  [ "$draft" != true ] \
-    || refusals="$refusals  - the pull request is a draft
+  if [ "$draft" = true ]; then
+    FM_PR_FORGEJO_OTHER_REFUSAL=true
+    refusals="$refusals  - the pull request is a draft
 "
+  fi
   # Zero statuses pass only for a repository with no CI, read structurally:
   # neither the head nor the base tip carries an Actions workflow directory.
   # The attended waiver covers only that same zero-status reading.
@@ -1080,6 +1136,7 @@ FIELDS
     for sha in "$live_head" "$base_sha"; do
       if ! fm_pr_head_valid "$sha" || ! workflow_dir=$(forgejo_workflow_dir "$sha"); then
         ci_reading=''
+        FM_PR_FORGEJO_OTHER_REFUSAL=true
         refusals="$refusals  - the combined commit status is \"none\", not success, and whether the repository has CI could not be read at ${sha:-an unreadable base tip}
 "
         break
@@ -1092,12 +1149,14 @@ FIELDS
       fi
     done
   elif [ "$ci_state" != success ]; then
+    [ "$ci_state" = pending ] || FM_PR_FORGEJO_OTHER_REFUSAL=true
     refusals="$refusals  - the combined commit status is \"$ci_state\", not success
 "
   fi
 
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
+    FM_PR_FORGEJO_OTHER_REFUSAL=true
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
 "
   fi
@@ -1122,6 +1181,81 @@ FIELDS
       ;;
   esac
   FM_PR_MERGE_HEAD=$live_head
+}
+
+# Bring a behind Forgejo pull request up to date server side by merging its
+# base into its source branch, then wait for the new head to read up to date
+# and green. The endpoint takes no expected head, so the binding is checked
+# afterwards: the new head must be a merge whose parents include the head this
+# run verified, or the request refuses without merging (the update remains).
+forgejo_update_behind_branch() {
+  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status update_output commit_json
+  local poll=${FM_PR_FORGEJO_UPDATE_RETRY_DELAY:-3} deadline
+  case "$poll" in
+    [0-9] | 10) ;;
+    *) poll=3 ;;
+  esac
+  deadline=$((SECONDS + poll * 5))
+  # "tea api" exits 0 on an HTTP failure, so any body other than the empty
+  # success response, or an object without an error message, stops here.
+  if ! update_output=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+      -X POST "/repos/{owner}/{repo}/pulls/$PR_NUMBER/update?style=merge" 2>&1) \
+    || { [ -n "$update_output" ] && ! printf '%s' "$update_output" \
+      | jq -e 'type == "object" and (has("message") | not) and (has("errors") | not)' >/dev/null 2>&1; }; then
+    [ -z "$update_output" ] || printf 'error: > %s\n' "$update_output" >&2
+    echo "error: Forgejo did not update the source branch of $URL; nothing was merged" >&2
+    return 1
+  fi
+  attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
+  while :; do
+    status=0
+    forgejo_verify_mergeable 2> "$attempt_error" || status=$?
+    if [ -z "$FM_PR_FORGEJO_LIVE_HEAD" ]; then
+      cat "$attempt_error" >&2
+      rm -f "$attempt_error"
+      return 1
+    fi
+    if [ -z "$new_head" ] && [ "$FM_PR_FORGEJO_LIVE_HEAD" != "$old_head" ]; then
+      new_head=$FM_PR_FORGEJO_LIVE_HEAD
+      if ! commit_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+          "/repos/{owner}/{repo}/git/commits/$new_head" 2>/dev/null) \
+        || ! printf '%s' "$commit_json" | jq -e --arg old "$old_head" \
+          'type == "object" and ((.parents // []) | type) == "array" and any(.parents[]; .sha == $old)' \
+          >/dev/null 2>&1; then
+        echo "error: the Forgejo pull request head moved to $new_head, which is not an update of the verified head $old_head; refusing to merge (the branch update remains)" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
+    fi
+    if [ -n "$new_head" ] && [ "$FM_PR_FORGEJO_LIVE_HEAD" != "$new_head" ]; then
+      echo "error: the Forgejo pull request head moved again after its branch update" >&2
+      rm -f "$attempt_error"
+      return 1
+    fi
+    if [ "$status" -ne 0 ] && [ "$FM_PR_FORGEJO_OTHER_REFUSAL" = true ]; then
+      cat "$attempt_error" >&2
+      rm -f "$attempt_error"
+      return 1
+    fi
+    if [ "$status" -eq 0 ] && [ -n "$new_head" ] && [ "$FM_PR_FORGEJO_BEHIND" = false ]; then
+      cat "$attempt_error" >&2
+      rm -f "$attempt_error"
+      return 0
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      cat "$attempt_error" >&2
+      if [ -z "$new_head" ]; then
+        echo "error: $URL was updated but its new head is not visible yet; run the merge again once its checks pass" >&2
+      elif [ "$FM_PR_FORGEJO_BEHIND" != false ]; then
+        echo "error: $URL was updated to $new_head but it still reads behind its base; run the merge again once its checks pass" >&2
+      else
+        echo "error: $URL was updated to $new_head but its checks are not ready; run the merge again once its checks pass" >&2
+      fi
+      rm -f "$attempt_error"
+      return 1
+    fi
+    sleep "$poll"
+  done
 }
 
 # The caller's own extra arguments may only name a merge method, in the same
@@ -2042,6 +2176,12 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    # Only explicit consent updates a behind branch; without it Forgejo merges
+    # a behind pull request unless branch protection refuses it, and the
+    # refusal below then names the opt-in.
+    if [ "$UPDATE_BRANCH" = true ] && [ "$FM_PR_FORGEJO_BEHIND" = true ]; then
+      forgejo_update_behind_branch || exit 1
+    fi
     # head_commit_id binds the merge to the head this run verified: Forgejo's
     # REST API rejects a mismatched value with "head out of date" (verified
     # against a real instance), matching --match-head-commit/--sha above. tea
@@ -2071,6 +2211,9 @@ case "$PROVIDER" in
       MERGE_CONTROL_LOCK=
       [ -z "$merge_output" ] || printf 'error: > %s\n' "$merge_output" >&2
       echo "error: Forgejo did not confirm $URL as merged" >&2
+      if [ "$FM_PR_FORGEJO_BEHIND" = true ] && [ "$UPDATE_BRANCH" != true ]; then
+        echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
+      fi
       exit 1
     fi
     persist_accepted_merge_authority || exit 1
