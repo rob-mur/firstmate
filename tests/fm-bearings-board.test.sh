@@ -20,6 +20,9 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 # and that session is absent from the server's listing. `--reopen` restores it.
 # Markers under lavish-state drive the fixture: `user-ended` makes the next
 # plain open refuse, and `refuse-reopen` makes even --reopen leave it dead.
+# `fail-opens` and `fail-reopens` hold a count of the next plain opens or
+# reopens that exit 1, and `hide-lists` a count of listings that show nothing,
+# so a test can make a session step fail for a moment or for good.
 make_home() {  # <name>
   local home="$TMP_ROOT/$1" fakebin
   # Registered with tests/lib.sh, not with a shell array: make_home is called
@@ -37,6 +40,12 @@ emit() {  # <canonical-file> <status>
   printf '  file: %s\n' "$1"
   printf '  url: "http://127.0.0.1:4387/session/0123456789abcdef"\n'
   printf '  status: %s\n' "$2"
+}
+take_failure() {  # <marker>: consume one counted failure
+  local n
+  n=$(cat "$state/$1" 2>/dev/null) || return 1
+  [ "${n:-0}" -gt 0 ] || return 1
+  printf '%s\n' "$((n - 1))" > "$state/$1"
 }
 case "${1-}" in
   --version) printf '0.1.61\n'; exit 0 ;;
@@ -61,6 +70,10 @@ case "${1-}" in
     exit 0
     ;;
   '')
+    if take_failure hide-lists; then
+      printf 'sessions[0]{file,status,url,pending_prompts}:\n'
+      exit 0
+    fi
     if [ -e "$state/end-before-next-list" ]; then
       : > "$state/open"
       rm -f "$state/end-before-next-list"
@@ -83,6 +96,8 @@ printf '%s\n' "$*" >> "$state/open-calls"
 [ "${LAVISH_AXI_NO_OPEN-}" = 1 ] || : > "$state/browser-allowed"
 reopen=0
 for arg in "$@"; do [ "$arg" != --reopen ] || reopen=1; done
+if [ "$reopen" = 1 ]; then take_failure fail-reopens && exit 1
+else take_failure fail-opens && exit 1; fi
 real=$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")
 if [ -e "$state/user-ended" ] && [ "$reopen" = 0 ]; then
   emit "$real" user-ended
@@ -131,6 +146,7 @@ run_board() {  # <home> <args...>
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     LAVISH_FAKE_STATE="$home/lavish-state" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
     FM_BEARINGS_BOARD_REFRESH="${FM_BEARINGS_BOARD_REFRESH:-true}" \
+    FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY="${FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY:-0}" \
     "$BOARD" "$@"
 }
 
@@ -2580,6 +2596,101 @@ test_build_does_not_retry_an_ordinary_failure() {
   pass "build does not retry a failure that is not a missing binary"
 }
 
+# A Lavish session step that fails for a moment is retried rather than failing
+# the build: here the first plain open exits 1 and the second succeeds.
+test_build_retries_a_brief_lavish_establish_failure() {
+  local home data rc out
+  home=$(make_home establish-blip)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  printf '1\n' > "$home/lavish-state/fail-opens"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a brief establish failure failed the build: $out"
+  assert_contains "$out" "session: live" "the retried session was not proved live: $out"
+  assert_contains "$out" "cannot establish the board Lavish session; retrying (attempt 2 of 3)" \
+    "the build did not say it was retrying: $out"
+  assert_contains "$out" "armed: " "the retried build did not arm the board: $out"
+  [ "$(wc -l < "$home/lavish-state/open-calls")" -eq 2 ] \
+    || fail "the establish step did not run exactly twice: $(cat "$home/lavish-state/open-calls")"
+  pass "build retries a brief Lavish establish failure and builds the board"
+}
+
+# A failure that persists is refused with the same message as before, after
+# the bounded attempts, and nothing is bound or armed.
+test_build_refuses_a_persistent_lavish_establish_failure_after_bounded_attempts() {
+  local home data rc out sid
+  home=$(make_home establish-down)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  printf '99\n' > "$home/lavish-state/fail-opens"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a persistent establish failure built the board: $out"
+  assert_contains "$out" "fm-bearings-board: cannot establish the board Lavish session" \
+    "the refusal changed its message: $out"
+  [ "$(printf '%s\n' "$out" | grep -cx 'fm-bearings-board: cannot establish the board Lavish session')" -eq 1 ] \
+    || fail "the final refusal was not stated exactly once: $out"
+  [ "$(wc -l < "$home/lavish-state/open-calls")" -eq 3 ] \
+    || fail "the establish step did not stop after three attempts: $(cat "$home/lavish-state/open-calls")"
+  sid=$(run_lavish_source_id "$home" "$home/.lavish/bearings-board.html")
+  ! run_decisions "$home" binding "$sid" >/dev/null 2>&1 \
+    || fail "build bound the board after the session never established"
+  pass "build refuses a persistent Lavish establish failure after bounded attempts"
+}
+
+# A reopen of an ended session that fails for a moment is retried too.
+test_build_retries_a_brief_lavish_reopen_failure() {
+  local home data rc out
+  home=$(make_home reopen-blip)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  end_session_as_captain "$home"
+  printf '1\n' > "$home/lavish-state/fail-reopens"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a brief reopen failure failed the build: $out"
+  assert_contains "$out" "session: reopened" "the retried reopen was not proved live: $out"
+  assert_contains "$out" "cannot reopen the ended board Lavish session; retrying (attempt 2 of 3)" \
+    "the build did not say it was retrying the reopen: $out"
+  pass "build retries a brief Lavish reopen failure and reopens the board"
+}
+
+# A reopen that persistently fails keeps today's refusal after bounded attempts.
+test_build_refuses_a_persistent_lavish_reopen_failure_after_bounded_attempts() {
+  local home data rc out
+  home=$(make_home reopen-down)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  end_session_as_captain "$home"
+  printf '99\n' > "$home/lavish-state/fail-reopens"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a persistent reopen failure built the board: $out"
+  assert_contains "$out" "fm-bearings-board: cannot reopen the ended board Lavish session" \
+    "the refusal changed its message: $out"
+  [ "$(grep -c -- --reopen "$home/lavish-state/open-calls")" -eq 3 ] \
+    || fail "the reopen step did not stop after three attempts: $(cat "$home/lavish-state/open-calls")"
+  pass "build refuses a persistent Lavish reopen failure after bounded attempts"
+}
+
+# A listing that lags a reopen that worked is checked again, and the board is
+# not reopened a second time, so a slow listing never opens a second tab.
+test_build_rechecks_a_listing_that_lags_a_reopen() {
+  local home data rc out
+  home=$(make_home reopen-lag)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  end_session_as_captain "$home"
+  # The first listing comes from the establish proof, the second from the proof
+  # after the reopen; both show nothing, then the listing catches up.
+  printf '2\n' > "$home/lavish-state/hide-lists"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -eq 0 ] || fail "a listing that lagged the reopen failed the build: $out"
+  assert_contains "$out" "session: reopened" "the lagging reopen was not proved live: $out"
+  assert_contains "$out" "not live after reopening it; retrying (attempt 2 of 3)" \
+    "the build did not say it was rechecking: $out"
+  [ "$(grep -c -- --reopen "$home/lavish-state/open-calls")" -eq 1 ] \
+    || fail "a lagging listing reopened the board again: $(cat "$home/lavish-state/open-calls")"
+  pass "build rechecks a listing that lags a reopen without reopening again"
+}
+
 # A live page about a task links that task's card in place, whether its record
 # names the task (fm-board-page.sh open --task) or the card names the page id;
 # a Waiting or Charted row about it gains the page in its expandable context.
@@ -2794,6 +2905,11 @@ test_build_reopens_a_session_the_captain_ended
 test_rebuild_of_a_live_session_never_opens_another_tab
 test_build_reopens_when_an_opened_session_ends_before_listing
 test_build_refuses_to_arm_when_the_session_stays_ended
+test_build_retries_a_brief_lavish_establish_failure
+test_build_refuses_a_persistent_lavish_establish_failure_after_bounded_attempts
+test_build_retries_a_brief_lavish_reopen_failure
+test_build_refuses_a_persistent_lavish_reopen_failure_after_bounded_attempts
+test_build_rechecks_a_listing_that_lags_a_reopen
 test_build_starts_a_listener_for_an_already_armed_board
 test_a_waiting_page_agent_restarts_the_board_listener
 test_url_refuses_before_any_board_is_built
