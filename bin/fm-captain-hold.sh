@@ -95,7 +95,10 @@
 # check cannot run (the script does not load, the lint did not run, or it
 # times out), the page goes unchecked and only a missing page is refused; a
 # check that ran but decided nothing, or a page lookup that failed for another
-# reason, is noted on stderr. `--no-link` declares a call that truly has
+# reason, is noted on stderr. A `--link` to a GitLab MR (an https URL whose path
+# has /-/merge_requests/<n>) is noted on stderr when the reason has no
+# "Review verdict: " line from bin/fm-mr-verdict.sh card; the hold still
+# proceeds. `--no-link` declares a call that truly has
 # nothing to click and cannot be combined with `--link`. The options and
 # `--free-text` form one group and the links and `--no-link` another: a hold
 # naming a group replaces that group, a hold naming neither keeps it, and a
@@ -1545,6 +1548,22 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+# note_mr_without_verdict <reason> [<link-arg>...]: on stderr, name each GitLab
+# MR link (a /-/merge_requests/<n> path) when the reason carries no
+# bin/fm-mr-verdict.sh card line; see the header. It never refuses the hold.
+note_mr_without_verdict() {
+  local reason=$1 link target
+  shift
+  case "$reason" in *"Review verdict: "*) return 0 ;; esac
+  for link in "$@"; do
+    target=${link%% *}
+    case "$target" in
+      https://*/-/merge_requests/[0-9]*)
+        printf 'fm-captain-hold: %s is a GitLab MR but the reason has no review verdict; run the mr-risk skill on it and add the bin/fm-mr-verdict.sh card line to --reason\n' "$target" >&2 ;;
+    esac
+  done
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' gates='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' existing_reason='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1573,6 +1592,7 @@ command_hold() {
   validate_slug task-id "$id"
   stage_hold_choices "$free_text" "$no_link"
   [ -n "$reason" ] || fail "reason must not be empty"
+  note_mr_without_verdict "$reason" ${HOLD_LINK_ARGS[@]+"${HOLD_LINK_ARGS[@]}"}
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
