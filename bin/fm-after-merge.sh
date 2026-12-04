@@ -161,11 +161,12 @@ relay_note() {
     title="$title to put the $NAME change live"
     reason="$title (landed locally from branch $(meta_value branch))"
   fi
+  # The captain set this step for themselves, so no recorded rule can cover it.
   if "$SCRIPT_DIR/fm-captain-hold.sh" hold "$card" --title "$title" --repo "$NAME" \
-    --reason "$reason" --option "done=Done" "${link[@]}" >/dev/null; then
+    --reason "$reason" --option "done=Done" "${link[@]}" --rules-checked >/dev/null; then
     meta_replace after_merge_card "$card" || true
   else
-    echo "actionable: could not hold the after-merge note for the captain; hold it by hand with $SCRIPT_DIR/fm-captain-hold.sh hold $card --title \"$title\" --repo $NAME --reason \"$reason\" --option done=Done ${link[*]}" >&2
+    echo "actionable: could not hold the after-merge note for the captain; hold it by hand with $SCRIPT_DIR/fm-captain-hold.sh hold $card --title \"$title\" --repo $NAME --reason \"$reason\" --option done=Done ${link[*]} --rules-checked" >&2
   fi
   return 0
 }
