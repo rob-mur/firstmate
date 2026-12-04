@@ -90,6 +90,8 @@
 # accepts only the replacement listener as live. A registered board with no
 # live owner also gets a replacement before build returns, because
 # `already-armed` is not the same fact as `listening`.
+# Each Lavish session step retries a brief failure a bounded number of times
+# before it refuses (see A LAVISH SESSION STEP SURVIVES AN INTERMITTENT FAILURE).
 #
 # CAPTAIN'S CALL HYGIENE. A decision card is dropped when its work item, PR, or
 # structured artifact/version subject appears among the payload's own landed
@@ -330,6 +332,7 @@
 #
 # FM_BEARINGS_BOARD_TEMPLATE overrides the shipped template path (tests only).
 # FM_BEARINGS_BOARD_REFRESH replaces the refresh command `url` starts after a reopen (tests only).
+# FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY sets the pause in seconds between Lavish session attempts (default 1; see A LAVISH SESSION STEP SURVIVES AN INTERMITTENT FAILURE).
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -971,18 +974,37 @@ lavish_board_live() {  # <establish output> <canonical-board-path>
   lavish_session_listed_open "$2"
 }
 
+# A LAVISH SESSION STEP SURVIVES AN INTERMITTENT FAILURE. lavish-axi can fail
+# for a moment (a server restarting, a listing that lags a reopen), so each
+# session step below - establish, reopen, and the proof that a reopen went live
+# - gets up to LAVISH_SESSION_ATTEMPTS attempts with a short pause between them,
+# saying on stderr when it retries. After the last attempt the step fails with
+# the same message it always had. A missing lavish-axi is refused before any
+# step runs (serve_board) and is never retried.
+LAVISH_SESSION_ATTEMPTS=3
+
+lavish_retry_pause() {  # <what failed> <next attempt>
+  printf 'fm-bearings-board: %s; retrying (attempt %s of %s)\n' "$1" "$2" "$LAVISH_SESSION_ATTEMPTS" >&2
+  sleep "${FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY:-1}" 2>/dev/null || :
+}
+
 # Establish the board session and PROVE it is live before anything arms a poll
-# on it. A session the captain ended is reopened once - the captain asked for
+# on it. A session the captain ended is reopened - the captain asked for
 # this board, which is exactly the attention `--reopen` exists for - and a
-# session that is still not live after that refuses the build rather than
-# arming a poll that can never attach.
+# session that is still not live after the bounded reopen attempts refuses the
+# build rather than arming a poll that can never attach.
 establish_board_session() {  # <board> <reopen-0-or-1>
-  local board=$1 reopen=$2 real out status version
+  local board=$1 reopen=$2 real out status version attempt
   BOARD_SESSION_REOPENED=0
   real=$(board_realpath "$board") || fail "cannot resolve the board path: $board"
   # --no-open: a rebuild must never open another browser tab. A window that is
   # already connected re-reads the board data file itself.
-  out=$(lavish-axi "$board" --no-open) || fail "cannot establish the board Lavish session"
+  attempt=1
+  until out=$(lavish-axi "$board" --no-open); do
+    [ "$attempt" -lt "$LAVISH_SESSION_ATTEMPTS" ] || fail "cannot establish the board Lavish session"
+    attempt=$((attempt + 1))
+    lavish_retry_pause "cannot establish the board Lavish session" "$attempt"
+  done
   printf '%s\n' "$out"
   if lavish_board_live "$out" "$real"; then
     printf 'session: live\n'
@@ -990,13 +1012,31 @@ establish_board_session() {  # <board> <reopen-0-or-1>
   fi
   [ "$reopen" = 1 ] \
     || fail "the board Lavish session is not live and --no-reopen leaves an ended session ended; the rewritten board shows on the next /bearings"
-  out=$(lavish-axi "$board" --reopen) || fail "cannot reopen the ended board Lavish session"
-  printf '%s\n' "$out"
-  if lavish_board_live "$out" "$real"; then
-    BOARD_SESSION_REOPENED=1
-    printf 'session: reopened\n'
-    return 0
-  fi
+  attempt=1
+  while :; do
+    if out=$(lavish-axi "$board" --reopen); then
+      printf '%s\n' "$out"
+      if lavish_board_live "$out" "$real"; then
+        BOARD_SESSION_REOPENED=1
+        printf 'session: reopened\n'
+        return 0
+      fi
+      [ "$attempt" -lt "$LAVISH_SESSION_ATTEMPTS" ] || break
+      attempt=$((attempt + 1))
+      lavish_retry_pause "the board Lavish session is not live after reopening it" "$attempt"
+      # The listing can lag a reopen that worked; check it again before
+      # reopening again, so a slow listing never opens a second tab.
+      if lavish_board_live "$out" "$real"; then
+        BOARD_SESSION_REOPENED=1
+        printf 'session: reopened\n'
+        return 0
+      fi
+    else
+      [ "$attempt" -lt "$LAVISH_SESSION_ATTEMPTS" ] || fail "cannot reopen the ended board Lavish session"
+      attempt=$((attempt + 1))
+      lavish_retry_pause "cannot reopen the ended board Lavish session" "$attempt"
+    fi
+  done
   status=$(lavish_status_field "$out")
   version=$(lavish-axi --version 2>/dev/null | tr -d '[:space:]')
   fail "the board Lavish session is not live after reopening it (lavish-axi ${version:-version-unknown} reported status ${status:-none}); refusing to arm a poll on an ended session"
