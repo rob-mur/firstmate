@@ -43,6 +43,8 @@ FJ_HEAD=cccccccccccccccccccccccccccccccccccccccc
 FJ_STALE_HEAD=dddddddddddddddddddddddddddddddddddddddd
 FJ_BASE=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 FJ_DOTDIR_TREE=ffffffffffffffffffffffffffffffffffffffff
+FJ_OLD_MERGE_BASE=1111111111111111111111111111111111111111
+FJ_UPDATED_HEAD=7777777777777777777777777777777777777777
 
 JQ_BIN=$(command -v jq) || fail "these tests read glab's JSON with the real jq, which was not found"
 REAL_MV=$(command -v mv) || fail "these tests need mv to simulate a failed poll publish"
@@ -584,6 +586,28 @@ case "$endpoint" in
       printf '{"sha":"%s","tree":[{"path":"README.md","type":"blob","sha":"%s"}],"total_count":1}\n' "$sha" "$sha"
     fi
     ;;
+  */update\?*|*/update)
+    # The branch update: an error body (still exit 0, as real tea api), or
+    # an empty success that swaps in the post-update view, status, and head.
+    if [ -e "$log_dir/tea-update-fails" ]; then
+      printf '{"message":"merge conflict"}\n'
+    else
+      : > "$log_dir/tea-update-called"
+      [ ! -f "$log_dir/pr-after-update.json" ] || cp "$log_dir/pr-after-update.json" "$log_dir/pr.json"
+      [ ! -f "$log_dir/tea-status-after-update.json" ] \
+        || cp "$log_dir/tea-status-after-update.json" "$log_dir/tea-status.json"
+      [ ! -f "$log_dir/tea-head-after-update" ] \
+        || cp "$log_dir/tea-head-after-update" "$log_dir/tea-expected-head"
+    fi
+    ;;
+  */git/commits/*)
+    sha=${endpoint##*/}
+    if [ -e "$log_dir/tea-commit-$sha.json" ]; then
+      cat "$log_dir/tea-commit-$sha.json"
+    else
+      printf '{"message":"sha not found [%s]"}\n' "$sha"
+    fi
+    ;;
   */merge)
     if [ -e "$log_dir/tea-merge-fails" ]; then
       printf '{"message":"merge failed"}\n'
@@ -628,7 +652,8 @@ SH
 # with named fields overridden so one case drives exactly one condition.
 write_forgejo_pr_json() {
   local file=$1 kv key value
-  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD base=$FJ_BASE
+  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD base=$FJ_BASE merge_base=''
+  local merge_base_set=false
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -640,11 +665,14 @@ write_forgejo_pr_json() {
       draft) draft=$value ;;
       head) head=$value ;;
       base) base=$value ;;
+      merge_base) merge_base=$value; merge_base_set=true ;;
       *) fail "write_forgejo_pr_json: unknown field '$key'" ;;
     esac
   done
-  printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"},"base":{"sha":"%s"}}\n' \
-    "$state" "$mergeable" "$merged" "$draft" "$head" "$base" > "$file"
+  # An up-to-date pull request by default: its merge base is the base tip.
+  [ "$merge_base_set" = true ] || merge_base=$base
+  printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"},"base":{"sha":"%s"},"merge_base":"%s"}\n' \
+    "$state" "$mergeable" "$merged" "$draft" "$head" "$base" "$merge_base" > "$file"
 }
 
 # write_forgejo_tree_json <file> <sha> [<path>:<type> ...]
@@ -2856,6 +2884,201 @@ test_forgejo_transient_confirm_read_failure_still_persists_authority() {
   pass "fm-pr-merge retries a failed Forgejo confirmation read and persists the merge authority"
 }
 
+# Forgejo --update-branch: a behind pull request (merge_base is not the base
+# tip) is brought up to date server side through the pulls/{n}/update
+# endpoint only with explicit consent, and the merge then binds to the new head.
+
+# make_forgejo_behind_case <name>: a green pull request behind its base whose
+# update, once called, yields FJ_UPDATED_HEAD, a merge of the base into the
+# verified head, up to date and green. Echoes the case dir.
+make_forgejo_behind_case() {
+  local case_dir
+  case_dir=$(make_forgejo_case "$1" merge_base="$FJ_OLD_MERGE_BASE")
+  write_forgejo_pr_json "$case_dir/pr-after-update.json" head="$FJ_UPDATED_HEAD"
+  printf '%s\n' "$FJ_UPDATED_HEAD" > "$case_dir/tea-head-after-update"
+  printf '{"sha":"%s","parents":[{"sha":"%s"},{"sha":"%s"}]}\n' \
+    "$FJ_UPDATED_HEAD" "$FJ_HEAD" "$FJ_BASE" > "$case_dir/tea-commit-$FJ_UPDATED_HEAD.json"
+  write_forgejo_pr_json "$case_dir/pr-post.json" state=closed mergeable=false merged=true head="$FJ_UPDATED_HEAD"
+  printf '%s\n' "$case_dir"
+}
+
+# run_forgejo_update_case <case_dir> [args...]: run the merge with a poll delay
+# of update_delay (default 0, which allows a single poll); sets rc.
+run_forgejo_update_case() {
+  local case_dir=$1
+  shift
+  set +e
+  FM_PR_FORGEJO_UPDATE_RETRY_DELAY=${update_delay:-0} \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" "$@" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+}
+
+tea_update_line() {
+  grep -F '/update' "$1" 2>/dev/null | tail -1
+}
+
+test_forgejo_update_branch_updates_behind_pr_and_merges_new_head() {
+  local case_dir rc update_line merge_line
+  case_dir=$(make_forgejo_behind_case forgejo-update-branch)
+
+  run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 0 "$rc" "forgejo-update-branch: a behind pull request with consent should update and merge: $(cat "$case_dir/stderr")"
+  update_line=$(tea_update_line "$case_dir/tea.log")
+  case "$update_line" in
+    *"--login $FJ_LOGIN --repo $FJ_OWNER/$FJ_REPO -X POST /repos/{owner}/{repo}/pulls/9/update?style=merge"*) : ;;
+    *) fail "forgejo-update-branch: unexpected update invocation: '$update_line'" ;;
+  esac
+  assert_grep "/repos/{owner}/{repo}/git/commits/$FJ_UPDATED_HEAD" "$case_dir/tea.log" \
+    "forgejo-update-branch: the new head's parents were not read"
+  merge_line=$(tea_merge_line "$case_dir/tea.log")
+  case "$merge_line" in
+    *"/pulls/9/merge -f Do=merge -f head_commit_id=$FJ_UPDATED_HEAD"*) : ;;
+    *) fail "forgejo-update-branch: the merge was not bound to the updated head: '$merge_line'" ;;
+  esac
+  if grep -q '^pr_head=' "$case_dir/state/task-x1.meta"; then
+    fail "forgejo-update-branch: a Forgejo task recorded a pr_head"
+  fi
+  [ -e "$case_dir/tea-merged" ] || fail "forgejo-update-branch: the mock did not record the merge"
+  pass "fm-pr-merge updates a behind Forgejo pull request with --update-branch and merges its new head"
+}
+
+test_forgejo_update_branch_needs_explicit_consent() {
+  local case_dir rc
+  case_dir=$(make_forgejo_behind_case forgejo-update-no-consent)
+  : > "$case_dir/tea-merge-fails"
+
+  run_forgejo_update_case "$case_dir"
+
+  expect_code 1 "$rc" "forgejo-update-no-consent: a refused behind merge must fail"
+  [ -z "$(tea_update_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-update-no-consent: the branch was updated without --update-branch"
+  [ ! -e "$case_dir/tea-update-called" ] || fail "forgejo-update-no-consent: the update endpoint was called"
+  assert_grep 'requires explicit --update-branch consent' "$case_dir/stderr" \
+    "forgejo-update-no-consent: the refusal did not name the opt-in"
+
+  case_dir=$(make_forgejo_behind_case forgejo-update-no-consent-merges)
+  run_forgejo_update_case "$case_dir"
+  expect_code 0 "$rc" "forgejo-update-no-consent-merges: Forgejo's own behind merge should still proceed"
+  [ ! -e "$case_dir/tea-update-called" ] || fail "forgejo-update-no-consent-merges: the update endpoint was called"
+  case "$(tea_merge_line "$case_dir/tea.log")" in
+    *"head_commit_id=$FJ_HEAD"*) : ;;
+    *) fail "forgejo-update-no-consent-merges: the merge was not bound to the verified head" ;;
+  esac
+  pass "fm-pr-merge never updates a behind Forgejo branch without --update-branch and names the opt-in on refusal"
+}
+
+test_forgejo_update_branch_skips_an_up_to_date_pr() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-update-not-behind)
+
+  run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 0 "$rc" "forgejo-update-not-behind: an up-to-date pull request should merge"
+  [ ! -e "$case_dir/tea-update-called" ] || fail "forgejo-update-not-behind: an up-to-date branch was updated"
+  pass "fm-pr-merge does not update an up-to-date Forgejo pull request even with --update-branch"
+}
+
+test_forgejo_update_branch_failed_update_stops() {
+  local case_dir rc
+  case_dir=$(make_forgejo_behind_case forgejo-update-fails)
+  : > "$case_dir/tea-update-fails"
+
+  run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 1 "$rc" "forgejo-update-fails: a rejected update must fail even though tea api exits 0"
+  assert_grep "Forgejo did not update the source branch of $FJ_URL; nothing was merged" "$case_dir/stderr" \
+    "forgejo-update-fails: the refusal did not report the failed update"
+  assert_grep '"message":"merge conflict"' "$case_dir/stderr" \
+    "forgejo-update-fails: the forge's own rejection body was not quoted"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-fails: a merge was attempted"
+  [ ! -e "$case_dir/tea-merged" ] || fail "forgejo-update-fails: the mock recorded a landed merge"
+  pass "fm-pr-merge stops without merging when the Forgejo branch update is rejected"
+}
+
+test_forgejo_update_branch_refuses_unbound_new_head() {
+  local case_dir rc
+  case_dir=$(make_forgejo_behind_case forgejo-update-unbound)
+  printf '{"sha":"%s","parents":[{"sha":"%s"}]}\n' \
+    "$FJ_UPDATED_HEAD" "$FJ_STALE_HEAD" > "$case_dir/tea-commit-$FJ_UPDATED_HEAD.json"
+
+  run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 1 "$rc" "forgejo-update-unbound: a new head not built on the verified head must refuse"
+  assert_grep "not an update of the verified head $FJ_HEAD" "$case_dir/stderr" \
+    "forgejo-update-unbound: the refusal did not name the unbound head"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-unbound: a merge was attempted"
+  pass "fm-pr-merge refuses to merge a Forgejo head that is not an update of the verified head"
+}
+
+test_forgejo_update_branch_waits_for_new_head_checks() {
+  local case_dir rc
+  case_dir=$(make_forgejo_behind_case forgejo-update-pending)
+  write_forgejo_status_json "$case_dir/tea-status-after-update.json" state=pending
+
+  # A one-second delay gives a five-second budget, so the wait polls again.
+  update_delay=1 run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 1 "$rc" "forgejo-update-pending: pending checks on the new head must not merge"
+  [ -e "$case_dir/tea-update-called" ] || fail "forgejo-update-pending: the update endpoint was not called"
+  assert_grep "was updated to $FJ_UPDATED_HEAD but its checks are not ready" "$case_dir/stderr" \
+    "forgejo-update-pending: the refusal did not report the waiting checks"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -gt 2 ] \
+    || fail "forgejo-update-pending: the new head was not re-read while waiting"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-pending: a merge was attempted"
+
+  case_dir=$(make_forgejo_behind_case forgejo-update-failed-checks)
+  write_forgejo_status_json "$case_dir/tea-status-after-update.json" state=failure
+  run_forgejo_update_case "$case_dir" --update-branch
+  expect_code 1 "$rc" "forgejo-update-failed-checks: failed checks on the new head must not merge"
+  assert_grep 'the combined commit status is "failure", not success' "$case_dir/stderr" \
+    "forgejo-update-failed-checks: the refusal did not report the failed checks"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-failed-checks: a merge was attempted"
+  pass "fm-pr-merge waits for the updated Forgejo head's checks and never merges it red"
+}
+
+test_forgejo_update_branch_keeps_expected_head_pinned() {
+  local case_dir rc
+  case_dir=$(make_forgejo_behind_case forgejo-update-expected-head)
+
+  run_forgejo_update_case "$case_dir" --update-branch --expected-head "$FJ_HEAD"
+
+  expect_code 1 "$rc" "forgejo-update-expected-head: the updated head must not satisfy the old expected head"
+  [ -e "$case_dir/tea-update-called" ] || fail "forgejo-update-expected-head: the update endpoint was not called"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-expected-head: a merge was attempted"
+  pass "fm-pr-merge keeps --expected-head pinned through a Forgejo branch update"
+}
+
+test_forgejo_update_branch_unreadable_behind_refuses() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-update-unreadable merge_base=)
+
+  run_forgejo_update_case "$case_dir" --update-branch
+
+  expect_code 1 "$rc" "forgejo-update-unreadable: an unreadable behind reading must refuse with --update-branch"
+  assert_grep 'whether the pull request is behind its base could not be read' "$case_dir/stderr" \
+    "forgejo-update-unreadable: the refusal did not name the unreadable reading"
+  [ ! -e "$case_dir/tea-update-called" ] || fail "forgejo-update-unreadable: the update endpoint was called"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-update-unreadable: a merge was attempted"
+  pass "fm-pr-merge refuses --update-branch when a Forgejo pull request's behind reading is unreadable"
+}
+
+test_gitlab_update_branch_still_refused() {
+  local case_dir rc
+  case_dir=$(make_gitlab_case gitlab-update-branch)
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" --update-branch \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "gitlab-update-branch: --update-branch was accepted for GitLab"
+  assert_grep '--update-branch applies only to GitHub and Forgejo' "$case_dir/stderr" \
+    "gitlab-update-branch: the refusal did not name the supported forges"
+  pass "fm-pr-merge still refuses --update-branch for GitLab"
+}
+
 test_forgejo_merge_method_and_extra_args() {
   local case_dir rc merge_line style variant
 
@@ -3855,6 +4078,15 @@ test_forgejo_missing_tool_refuses_before_recording
 test_forgejo_rejected_merge_is_never_trusted_by_exit_status
 test_forgejo_transient_confirm_read_failure_still_persists_authority
 test_forgejo_merge_method_and_extra_args
+test_forgejo_update_branch_updates_behind_pr_and_merges_new_head
+test_forgejo_update_branch_needs_explicit_consent
+test_forgejo_update_branch_skips_an_up_to_date_pr
+test_forgejo_update_branch_failed_update_stops
+test_forgejo_update_branch_refuses_unbound_new_head
+test_forgejo_update_branch_waits_for_new_head_checks
+test_forgejo_update_branch_keeps_expected_head_pinned
+test_forgejo_update_branch_unreadable_behind_refuses
+test_gitlab_update_branch_still_refused
 
 # The merge gate asks whether the task is still held for the captain. A home
 # that carries no backlog records no captain calls at all, so nothing can be
