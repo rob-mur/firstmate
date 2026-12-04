@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Behavior tests for the watcher's usage-limit stale deferral and its one reset
-# steer (bin/fm-watch.sh usage_limit_stale_gate, bin/fm-usage-limit-lib.sh).
+# Behavior tests for the watcher's usage-limit stale deferral, its one reset
+# steer, and the early clear once the login has headroom (bin/fm-watch.sh
+# usage_limit_stale_gate and usage_limit_autoclear, bin/fm-usage-limit-lib.sh).
+# Every pane, fm-control, fm-send and cswap here is a fake.
 # Shared fixtures live in tests/watch-triage-helpers.sh.
 set -u
 
@@ -22,7 +24,11 @@ clock_at() {  # <offset-secs>
 
 # A worker lane stuck on <pane>. <surfaced> 1 pre-arms the stale suppressor as
 # if a supervision turn already handled this exact pane; 0 leaves it unsurfaced.
-# A fake fm-send records every call it receives in <case>/sends.
+# A fake fm-send records every call it receives in <case>/sends, a fake
+# fm-control every call in <case>/controls (and, when <case>/cleared-pane
+# exists, swaps it in as the pane, the way Esc clears the prompt), and a fake
+# cswap every call in <case>/cswap-calls, printing <case>/cswap.json or failing
+# when that file is absent.
 limit_fixture() {  # <name> <pane-text> <surfaced>
   local dir state key
   dir=$(wedge_threshold_fixture "$1" 'working: implementing the parser' 0)
@@ -38,14 +44,41 @@ limit_fixture() {  # <name> <pane-text> <surfaced>
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$dir/sends"
 SH
-  chmod +x "$dir/fake-send.sh"
-  : > "$dir/sends"
+  cat > "$dir/fake-control.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/controls"
+[ ! -e "$dir/cleared-pane" ] || cp "$dir/cleared-pane" "$dir/pane.txt"
+SH
+  cat > "$dir/fake-cswap.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/cswap-calls"
+[ -e "$dir/cswap.json" ] || exit 1
+cat "$dir/cswap.json"
+SH
+  chmod +x "$dir/fake-send.sh" "$dir/fake-control.sh" "$dir/fake-cswap.sh"
+  : > "$dir/sends"; : > "$dir/controls"; : > "$dir/cswap-calls"
   printf '%s\n' "$dir"
 }
 
+# Make <dir>'s lane a Claude <kind> lane (the fixture's default is a grok ship).
+limit_claude() {  # <dir> [kind]
+  sed -i "s/^harness=.*/harness=claude/; s/^kind=.*/kind=${2:-ship}/" "$1/state/wedge.meta"
+}
+
+# The fake cswap reports account <n> as the login in use, with <pct> used on
+# its 5-hour window.
+cswap_active() {  # <dir> <n> <pct>
+  printf '{"schemaVersion":1,"active":{"number":%s,"usageStatus":"ok","usage":{"fiveHour":{"pct":%s},"sevenDay":{"pct":40.0}}}}\n' \
+    "$2" "$3" > "$1/cswap.json"
+}
+
+lines() { wc -l < "$1" | tr -d ' '; }
+
 limit_round() {  # <dir> <exit|absorb>
   local dir=$1
-  FM_USAGE_LIMIT_SEND_BIN="$dir/fake-send.sh" wedge_threshold_round "$dir/state" "$dir/fakebin" \
+  FM_USAGE_LIMIT_SEND_BIN="$dir/fake-send.sh" FM_USAGE_LIMIT_CONTROL_BIN="$dir/fake-control.sh" \
+    FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" FM_USAGE_LIMIT_HEADROOM_TTL_SECS=0 \
+    FM_TEST_PANE_COMMAND="${FM_TEST_PANE_COMMAND-grok}" wedge_threshold_round "$dir/state" "$dir/fakebin" \
     "$dir/watch.out" "$dir/pane.txt" "$WINDOW" "$VERDICT" "$2"
 }
 
@@ -137,6 +170,123 @@ test_reset_with_the_limit_menu_open_sends_nothing() {
   pass "a reset with the limit menu open sends no steer"
 }
 
+test_headroom_reader_reads_only_the_active_login() {
+  local dir got
+  dir=$(limit_fixture headroom-reader 'x' 0)
+  cswap_active "$dir" 3 12.5
+  got=$(FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" fm_usage_limit_headroom) \
+    || fail "a login with headroom read as none"
+  [ "$got" = 3 ] || fail "the login in use read as '$got'"
+  grep -Fx 'status --json' "$dir/cswap-calls" >/dev/null || fail "cswap was not asked read-only: $(cat "$dir/cswap-calls")"
+  cswap_active "$dir" 1 100.0
+  FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" fm_usage_limit_headroom >/dev/null \
+    && fail "a full 5-hour window read as headroom"
+  printf '{"active":{"number":1,"usageStatus":"ok","usage":{"sevenDay":{"pct":100.0},"rejected":{}}}}' > "$dir/cswap.json"
+  FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" fm_usage_limit_headroom >/dev/null \
+    && fail "a rejected login read as headroom"
+  printf '{"active":{"number":1,"usageStatus":"ok","usage":{}}}' > "$dir/cswap.json"
+  FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" fm_usage_limit_headroom >/dev/null \
+    && fail "a login with no usage windows read as headroom"
+  rm -f "$dir/cswap.json"
+  FM_USAGE_LIMIT_CSWAP_BIN="$dir/fake-cswap.sh" fm_usage_limit_headroom >/dev/null \
+    && fail "a failing cswap read as headroom"
+  FM_USAGE_LIMIT_CSWAP_BIN="$dir/no-such-cswap" fm_usage_limit_headroom >/dev/null \
+    && fail "a missing cswap read as headroom"
+  pass "the headroom reader names the login in use only when its windows have room"
+}
+
+test_headroom_clears_the_prompt_once() {
+  local dir pane out
+  pane=$(limit_pane "You've hit your 5-hour limit · resets $(clock_at 7200) (UTC)")
+  dir=$(limit_fixture clear-on-headroom "$pane" 0)
+  out="$dir/watch.out"
+  limit_claude "$dir"
+  cswap_active "$dir" 3 10.0
+  printf '%s\n' '● Running the parser tests' '  ⎿  continuing' > "$dir/cleared-pane"
+  FM_TEST_PANE_COMMAND=claude FM_TEST_STALE_ESCALATE=999 limit_round "$dir" absorb \
+    || fail "a cleared prompt still woke supervision: $(cat "$out")"
+  [ "$(lines "$dir/controls")" -eq 1 ] || fail "headroom sent $(lines "$dir/controls") interrupts: $(cat "$dir/controls")"
+  grep -Fx 'wedge interrupt' "$dir/controls" >/dev/null || fail "the clear was not an fm-control interrupt: $(cat "$dir/controls")"
+  [ "$(lines "$dir/sends")" -eq 1 ] || fail "headroom sent $(lines "$dir/sends") steers: $(cat "$dir/sends")"
+  grep -F 'wedge Your usage-limit prompt was cleared' "$dir/sends" >/dev/null \
+    || fail "the continue steer did not go through fm-send: $(cat "$dir/sends")"
+  [ "$(wedge_stale_wakes "$dir/state" "$WINDOW")" -eq 0 ] || fail "a cleared prompt was woken about"
+  grep -F 'usage-limit clear: interrupted and sent one continue steer on login 3' "$dir/state/.watch-triage.log" >/dev/null \
+    || fail "the clear was not logged: $(cat "$dir/state/.watch-triage.log" 2>/dev/null)"
+  pass "once the login has headroom, a Claude limit prompt gets one interrupt and one continue steer"
+}
+
+test_no_headroom_waits_for_the_reset() {
+  local dir pane out
+  pane=$(limit_pane "You've hit your 5-hour limit · resets $(clock_at 7200) (UTC)")
+  dir=$(limit_fixture no-headroom "$pane" 0)
+  out="$dir/watch.out"
+  limit_claude "$dir"
+  cswap_active "$dir" 1 100.0
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" exit || fail "a full login did not take the first-sight wake: $(cat "$out")"
+  grep -F 'usage-limit wait until' "$out" >/dev/null || fail "the first wake did not name the limit: $(cat "$out")"
+  ack_stopped_cycle "$dir/state" || fail "could not acknowledge the first sight"
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" absorb || fail "a full login was re-woken before the reset: $(cat "$out")"
+  [ ! -s "$dir/controls" ] || fail "a full login was interrupted: $(cat "$dir/controls")"
+  [ ! -s "$dir/sends" ] || fail "a full login was steered: $(cat "$dir/sends")"
+  [ -s "$dir/cswap-calls" ] || fail "the headroom signal was never read"
+  pass "without headroom a Claude limit prompt is left for the reset"
+}
+
+test_a_returning_prompt_is_not_cleared_again_on_the_same_login() {
+  local dir pane out
+  pane=$(limit_pane "You've hit your 5-hour limit · resets $(clock_at 7200) (UTC)")
+  dir=$(limit_fixture prompt-returns "$pane" 0)
+  out="$dir/watch.out"
+  limit_claude "$dir"
+  cswap_active "$dir" 3 10.0
+  # The fake interrupt leaves the pane as it was: the prompt came straight back.
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" exit \
+    || fail "a prompt that came back after the clear never took the first-sight wake: $(cat "$out")"
+  grep -F 'usage-limit wait until' "$out" >/dev/null || fail "the returning prompt did not name the limit: $(cat "$out")"
+  ack_stopped_cycle "$dir/state" || fail "could not acknowledge the first sight"
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" absorb || fail "a returning prompt was re-woken: $(cat "$out")"
+  [ "$(lines "$dir/controls")" -eq 1 ] || fail "a returning prompt was interrupted $(lines "$dir/controls") times"
+  [ "$(lines "$dir/sends")" -eq 1 ] || fail "a returning prompt was steered $(lines "$dir/sends") times"
+  grep -F 'already cleared once on login 3' "$dir/state/.watch-triage.log" >/dev/null \
+    || fail "the skipped clear was not logged: $(cat "$dir/state/.watch-triage.log" 2>/dev/null)"
+  cswap_active "$dir" 4 10.0
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" absorb || fail "a clear after a login change woke supervision: $(cat "$out")"
+  [ "$(lines "$dir/controls")" -eq 2 ] || fail "a login change gave $(lines "$dir/controls") interrupts in total, not 2"
+  pass "a prompt that comes back is not cleared again until the login changes"
+}
+
+test_a_non_claude_pane_keeps_todays_behaviour() {
+  local dir pane out
+  pane=$(limit_pane "You've hit your 5-hour limit · resets $(clock_at 7200) (UTC)")
+  dir=$(limit_fixture non-claude "$pane" 0)
+  out="$dir/watch.out"
+  cswap_active "$dir" 3 10.0
+  limit_round "$dir" exit || fail "a grok limit did not take the first-sight wake: $(cat "$out")"
+  grep -F 'usage-limit wait until' "$out" >/dev/null || fail "the grok wake did not name the limit: $(cat "$out")"
+  [ ! -s "$dir/controls" ] || fail "a grok pane was interrupted: $(cat "$dir/controls")"
+  [ ! -s "$dir/sends" ] || fail "a grok pane was steered: $(cat "$dir/sends")"
+  [ ! -s "$dir/cswap-calls" ] || fail "a grok pane read the Claude headroom signal"
+  pass "a non-Claude limit prompt keeps the first-sight wake and is never cleared"
+}
+
+test_a_claude_second_mate_prompt_is_cleared_once() {
+  local dir pane out
+  pane=$(limit_pane "You've hit your 5-hour limit · resets $(clock_at 7200) (UTC)")
+  dir=$(limit_fixture mate-clear "$pane" 0)
+  out="$dir/watch.out"
+  limit_claude "$dir" secondmate
+  cswap_active "$dir" 3 10.0
+  FM_TEST_PANE_COMMAND=claude limit_round "$dir" absorb || fail "a mate's limit prompt woke supervision: $(cat "$out")"
+  [ "$(lines "$dir/controls")" -eq 1 ] || fail "a mate got $(lines "$dir/controls") interrupts: $(cat "$dir/controls")"
+  [ "$(lines "$dir/sends")" -eq 1 ] || fail "a mate got $(lines "$dir/sends") steers: $(cat "$dir/sends")"
+  sed -i 's/^harness=.*/harness=codex/' "$dir/state/wedge.meta"
+  rm -f "$dir/state/.usage-limit-clear-"*
+  FM_TEST_PANE_COMMAND=codex limit_round "$dir" absorb || fail "a codex mate's limit prompt woke supervision: $(cat "$out")"
+  [ "$(lines "$dir/controls")" -eq 1 ] || fail "a codex mate was interrupted"
+  pass "a Claude second mate's limit prompt is cleared once; other mates are left alone"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -146,4 +296,10 @@ fm_test_run \
   test_usage_limit_read_parses_the_recorded_forms \
   test_first_sight_wakes_once_then_defers_to_the_reset \
   test_reset_sends_exactly_one_continue_steer \
-  test_reset_with_the_limit_menu_open_sends_nothing
+  test_reset_with_the_limit_menu_open_sends_nothing \
+  test_headroom_reader_reads_only_the_active_login \
+  test_headroom_clears_the_prompt_once \
+  test_no_headroom_waits_for_the_reset \
+  test_a_returning_prompt_is_not_cleared_again_on_the_same_login \
+  test_a_non_claude_pane_keeps_todays_behaviour \
+  test_a_claude_second_mate_prompt_is_cleared_once
