@@ -871,16 +871,9 @@ cmd_register_extension() {
 # Capture already happened, so this only turns durable state into durable
 # events. By default it republishes on every call regardless of any earlier
 # publication, so a result stays eligible for re-announcement across restarts
-# and drains until `fm_procevent_mark_handled` records it. The one exception is
-# a wake for the same result that is still queued and unacknowledged: that
-# result already stands announced, so no second copy is stacked behind it, and
-# re-announcement resumes once a drain consumes that wake. With
-# config/procevent-publish-once the same identical-queued-wake check runs under
-# the queue lock instead, while an absent row stays eligible for retry.
-procevent_wake_not_queued() {  # <key> <payload>; a guard for fm_wake_append_guarded
-  ! fm_wake_queued_carries_locked check "$1" "$2"
-}
-
+# and drains until `fm_procevent_mark_handled` records it. With
+# config/procevent-publish-once, an identical queued wake makes publication a
+# no-op, while an absent row stays eligible for retry.
 publish_result() {  # <result-file>
   local result=$1 id seq adapter line status=1 owner_task='' message='' record='' key payload
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
@@ -967,12 +960,10 @@ EOF
     key="procevent:$id:$seq"
     payload="check: $line"
     if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/procevent-publish-once" ]; then
-      # Default: republish unless an identical wake is still queued. A
-      # rejection (3) means that queued wake already announces this result, so
-      # it counts as published.
-      fm_wake_append_guarded procevent_wake_not_queued check "$key" "$payload" \
-        "$key" "$payload"
-      case "$?" in 0|3) status=0 ;; esac
+      # Default: republish on every call, exactly as before the opt-in.
+      if fm_wake_append check "$key" "$payload"; then
+        status=0
+      fi
     # Opt-in (config/procevent-publish-once, docs/configuration.md): a queued
     # copy already owns delivery for this result. Check and append under the
     # queue lock so publishers and drain acknowledgements cannot race, and a

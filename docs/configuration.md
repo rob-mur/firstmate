@@ -4084,7 +4084,6 @@ A value this command cannot use is refused by name before anything is launched, 
 **Durability guarantees and limits**
 
 The runner proves exactly one durability boundary: output that reached the runner is stored at mode `0600` before any event referencing it is published, and a captured result with no durable handled acknowledgement remains eligible for bounded re-announcement across any number of drains and restarts, not only the crash window right after capture.
-A re-announcement is skipped while a wake for the same source and sequence is still queued and unacknowledged, so repeated cycles never stack copies of it, and it resumes once a drain consumes that wake.
 
 - `bin/fm-procevent.sh handled <source-id> <sequence>` is the only thing that stops re-announcement: a generation-keyed, private, path-safe, durable, and idempotent acknowledgement that atomically checks and deduplicates by the exact source and sequence, so a paired effect gated on its first-time-vs-repeat report is never authorized twice.
 - Default and fallback `check` publication is still best-effort, so the same source and sequence can repeat even before any restart; handlers deduplicate that identity rather than assuming a wake is unique.

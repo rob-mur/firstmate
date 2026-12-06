@@ -575,27 +575,6 @@ case "$repeat_out" in
 esac
 pass "an unhandled result survives restart and repeat drains, and only explicit acknowledgement stops its re-announcement"
 
-# --- a re-announcement never stacks a second copy of a wake still queued ------
-# Every capture and every supervision cycle re-announces each unhandled result.
-# While that result's wake is still queued and unacknowledged, another copy tells
-# the supervisor nothing new, and when many boards are captured in a burst the
-# copies multiply into a queue full of repeats that surface after handling.
-HDUP="$TMP_ROOT/hdup"; new_home "$HDUP"
-mkdir -p "$HDUP/state/procevent-inbox"
-printf 'stranded result\n' > "$HDUP/state/procevent-inbox/src-dup.3.result"
-printf 'lavish\n' > "$HDUP/state/procevent-inbox/src-dup.3.adapter"
-chmod 0600 "$HDUP/state/procevent-inbox/src-dup.3.result" "$HDUP/state/procevent-inbox/src-dup.3.adapter"
-pe "$HDUP" reconcile >/dev/null
-pe "$HDUP" reconcile >/dev/null
-pe "$HDUP" reconcile >/dev/null
-[ "$(wake_payloads "$HDUP" | grep -c 'procevent lavish src-dup 3')" = 1 ] \
-  || fail "repeated reconciles stacked copies of a still-queued wake: $(wake_payloads "$HDUP")"
-mv "$HDUP/state/.wake-queue" "$HDUP/state/.wake-queue.drained-1"
-pe "$HDUP" reconcile >/dev/null
-[ "$(wake_payloads "$HDUP" | grep -c 'procevent lavish src-dup 3')" = 1 ] \
-  || fail "an unhandled result was not re-announced once its queued wake was consumed: $(wake_payloads "$HDUP")"
-pass "an unhandled result is re-announced once per consumed wake, never stacked while one is queued"
-
 HRACE="$TMP_ROOT/hrace"; new_home "$HRACE"
 mkdir -p "$HRACE/state/procevent-inbox"
 printf 'racing result\n' > "$HRACE/state/procevent-inbox/racing-src.1.result"
