@@ -322,6 +322,10 @@ WATCH_HOME_EXISTED=0
 . "$SCRIPT_DIR/fm-x-lib.sh"
 # shellcheck source=bin/fm-check-lib.sh
 . "$SCRIPT_DIR/fm-check-lib.sh"
+# The CI run a declared wait names and the result already woken for
+# (bin/fm-paused-run-check.sh owns the contract).
+# shellcheck source=bin/fm-paused-run-lib.sh
+. "$SCRIPT_DIR/fm-paused-run-lib.sh"
 # Parent-owned secondmate missed-report guards: durable pending-reply
 # expectations created by fm-send on marked secondmate requests. The tick is
 # cheap when no records exist and never scrapes secondmate conversation.
@@ -3133,6 +3137,13 @@ handle_paused_stale() {  # <window> <task> <hash>
     fi
     detail="captain-held, awaiting the captain"
     reason="captain-held ${age}s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold"
+  elif fm_paused_run_recorded "$STATE" "$task" "$last"; then
+    # The check sweep already woke the supervisor for this wait's finished CI
+    # run under this scope; hold the cadence from that wake, not the until time.
+    detail="paused, CI run finished"
+    silent=1
+    reason="paused ${age}s, awaiting external - the CI run this wait names has finished, rechecked on a long cadence not a wedge; confirm the worker resumed"
+    declaration="$declaration:run"
   elif until=$(status_paused_until "$last"); then
     if [ "$now" -lt "$until" ] && [ "$awake" -lt "$PAUSE_RESURFACE_SECS" ]; then
       triage_log "absorbed stale (paused until $(( until - now ))s from now, declared time not reached): $win"
@@ -5878,6 +5889,27 @@ EOF
         wake "$reason"
       fi
     fi
+    # Declared waits whose CI run has finished (bin/fm-paused-run-check.sh
+    # owns the scan): each wakes its window's supervisor once on the stale
+    # path, then is recorded, and its throttle takes the run scope so the
+    # stale-pane recheck (handle_paused_stale) holds the long cadence after it.
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-paused-run-check.sh" || exit 1
+    [ -z "$FM_CHECK_CUT" ] || triage_log "paused-run: fm-paused-run-check.sh $FM_CHECK_CUT"
+    paused_run_reason=
+    while IFS=$'\t' read -r prc_task prc_win prc_result prc_url prc_verdict; do
+      [ -n "$prc_url" ] && [ -f "$STATE/$prc_task.status" ] || continue
+      prc_line=$(status_declared_wait_line "$STATE/$prc_task.status")
+      status_is_paused "$prc_line" && [ "$(fm_paused_run_target "$prc_line" "$STATE/$prc_task.meta" || true)" = "$prc_url" ] || continue
+      reason="stale: $prc_win (worker $prc_task: the CI run its paused wait names has finished: $prc_verdict - check the worker)"
+      fm_wake_append stale "$prc_win" "$reason" || exit 1
+      printf '%s' "declared:$(fm_wake_signal_sig "$STATE/$prc_task.status" || true):run" \
+        > "$STATE/.paused-resurfaced-$(window_key "$prc_win")"
+      fm_paused_run_record "$STATE" "$prc_task" "$prc_line" "$prc_result" "$prc_url"
+      triage_log "paused-run: $prc_task run $prc_url finished ($prc_result): $prc_win"
+      paused_run_reason="${paused_run_reason:+$paused_run_reason; }$reason"
+    done <<EOF
+$FM_CHECK_RESULT
+EOF
     # One pass over this home's captain-call cards (bin/fm-card-check.sh owns
     # the findings, repairs and record; a new finding lands in
     # state/card-check.status, which the signal scan below wakes on).
@@ -5889,6 +5921,8 @@ EOF
     if [ -n "$contribution_check_output" ]; then
       wake "$contribution_check_output"
     fi
+    # Already queued above, so an earlier ring in this block loses nothing.
+    [ -z "$paused_run_reason" ] || wake "$paused_run_reason"
   fi
 
   # On the first changed signal, linger one grace period and re-scan before
