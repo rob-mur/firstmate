@@ -59,8 +59,9 @@
 #     with inline code kept, and a clause is an ask when it starts with run,
 #     set, activate, enable, log in, sign in, approve, merge, or install (not
 #     followed by a past-tense or state verb such as "run is green" or "merge
-#     failed"), or says "steps are in" or "to switch/turn it on" ("Next:
-#     `snrs` per host; activate on the work laptop").
+#     failed", and not the noun "merge request(s)"), or says "steps are in"
+#     or "to switch/turn it on" ("Next: `snrs` per host; activate on the work
+#     laptop").
 #
 # Covered: the ask passes when this turn ran a Bash command that holds a card
 # (fm-captain-hold.sh ... hold), or when the final message names an open
@@ -167,7 +168,7 @@ fi
 ask=$(jq -R -s -r '
   def clean_keep_code: gsub("```[\\s\\S]*?```"; " ") | gsub("https?://[^\\s)>\\]]+"; " ");
   def clean: clean_keep_code | gsub("`[^`\\n]*`"; " ");
-  def imperative_cue: test("^(run|set|activate|enable|log ?in|sign ?in|approve|merge|install)\\b(?!\\s+(is|was|are|were|has|had|failed|passed|succeeded|finished|completed|started|went|ran)\\b)|\\bsteps are in\\b|\\bto (switch|turn) (it|this|that|them) on\\b"; "i");
+  def imperative_cue: test("^(run|set|activate|enable|log ?in|sign ?in|approve|merge(?!\\s+requests?\\b)|install)\\b(?!\\s+(is|was|are|were|has|had|failed|passed|succeeded|finished|completed|started|went|ran)\\b)|\\bsteps are in\\b|\\bto (switch|turn) (it|this|that|them) on\\b"; "i");
   def question_cue: test("\\b(you|your|captain|shall (i|we)|should (i|we)|can (i|we)|may (i|we)|want me|ok|okay|go ahead|proceed|merge|approve|decision)\\b"; "i");
   def request_cue: test("\\b(your (call|go-ahead|go ahead|sign-off|ok|okay)\\b|(need|needs|needed|waiting (on|for)|awaiting|waits for|ready for|for) your (decision|approval|word|pick|choice|review|input|answer|verdict|read|go-ahead|call|ok|okay)\\b|your (decision|pick|choice) *(is\\b|:)|you (need|have|will need|.ll need) to\\b|please (run|approve|confirm|review|merge|log ?in|sign ?in|authenticate|decide|choose|pick|reply|check)\\b|let me know|say the word|shall i\\b|want me to|do you want|would you like|waiting (on|for) you\\b|needs? you\\b|up to you\\b)"; "i");
   def negated: test("\\b(no|not|nothing|never|none|neither|without|anything|everything|whatever)\\b|n.t\\b"; "i");
