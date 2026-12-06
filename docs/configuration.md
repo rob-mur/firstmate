@@ -1748,6 +1748,24 @@ A mate declares a dated rest with `bin/fm-secondmate-rest.sh --until <YYYY-MM-DD
 A rest lasts at most 24 hours and ends by itself at its date.
 The [standing-mandate reference](../.agents/skills/secondmate-provisioning/references/standing-mandate.md) owns the resume and wind-down steer text.
 
+### Secondmate progress check
+
+The main watcher also catches a local mate that owes movement but has stopped moving, even when its pane looks healthy and its summary is stale or shows work in flight.
+Every `FM_SECONDMATE_PROGRESS_TICK_SECS` seconds (default 300) it takes a fingerprint of the mate home's movement records: each child status file's size, the child task set, each child worktree's HEAD and uncommitted changes, child steering-inbox acknowledgements, `data/backlog.md`, `state/branch-outcomes.jsonl`, and in the main home the mate's own status file and steering-inbox acknowledgements.
+Watcher bookkeeping files are not part of it, and the check never writes to the mate home.
+
+- A mate owes movement when it has any live worker, whatever its posture, or when it is a `drive` mate with nothing in flight whose summary is missing or more than 30 minutes old; a fresh summary leaves a quiet drive mate to the stopped rule above.
+- A routed, duty, or scheduled mate with nothing in flight is idle by design and never stalls.
+- It owes nothing during an active rest, while its own latest parent-channel line is a `needs-decision` or `blocked` line, while that line is a pause whose `until` time has not passed, or while every worker's declared wait is open-ended or has an `until` time that has not passed.
+  A time-of-day `until HH:MMZ` on a stamped line is resolved by the shared `status_paused_until` rule in `bin/fm-classify-lib.sh`.
+- A mate that owes movement and has not moved for `FM_SECONDMATE_PROGRESS_STALL_SECS` seconds (default 1800) wakes the main home with `check: secondmate <id> made no progress for <n>m: <evidence>`.
+  When a declared wait ended after the last movement, the wake instead comes `FM_SECONDMATE_PROGRESS_WAIT_GRACE_SECS` seconds (default 900) after the wait's end.
+- It wakes once per no-movement episode, kept in the main home's `state/.secondmate-progress-<id>`; any movement starts a new episode, so a mate that moves and freezes again wakes again.
+  The check only wakes the main home; it never steers the mate or reaches the captain.
+- Remote mates and homes whose `.fm-secondmate-home` names another mate are skipped.
+
+Set the three knobs in `config/watch.env` when the defaults do not fit; [`bin/fm-secondmate-progress-lib.sh`](../bin/fm-secondmate-progress-lib.sh) owns the fingerprint and the owes-movement rule, and the [standing-mandate reference](../.agents/skills/secondmate-provisioning/references/standing-mandate.md) owns the response.
+
 ### Standing-work wakes in the mate home
 
 A mate's own watcher reads `config/secondmate-posture` and its own published summary, and wakes the mate itself for standing work.
