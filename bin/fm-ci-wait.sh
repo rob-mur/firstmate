@@ -57,7 +57,8 @@
 #   - Forgejo: the commit's combined status through `tea api`, so the credential
 #     never leaves tea; a PR re-reads its head commit on every poll so a push
 #     during the wait is followed. A failed Actions job's log comes from the
-#     Actions jobs API. A warning status counts as passed.
+#     Actions jobs API. A warning status counts as passed and a skipped one
+#     as skipped, never failed.
 #   - Forgejo runs: the Actions runs API; a run counts as one check, and a failed
 #     run prints each of its failed jobs with a log tail.
 #   - GitLab: delegated to the forge-gitlab skill's ci-wait script
@@ -216,6 +217,7 @@ forgejo_rows() {
     if type == "object" and has("state") then
       (.statuses // [])[] | [
         (if .status == "success" or .status == "warning" then "pass"
+         elif .status == "skipped" then "skip"
          elif .status == "pending" then "pending" else "fail" end),
         .context,
         ((.target_url // "") | if startswith("/") then $base + . else . end)] | @tsv

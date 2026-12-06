@@ -221,6 +221,22 @@ test_forgejo() {
   pass "fm-ci-wait: Forgejo reads the PR head's combined status through tea and tails the failed Actions job"
 }
 
+test_forgejo_skipped() {
+  local fix url=https://forgejo.example/o/r/pulls/5
+  fix=$(new_fix fj-skipped)
+  echo '{"state":"success","statuses":[{"context":"ci / test","status":"success","target_url":"/o/r/actions/runs/7/jobs/0"},{"context":"merge-request / ci:acceptance:none (pull_request)","status":"skipped","target_url":"/o/r/actions/runs/7/jobs/1"}]}' > "$fix/fj-status.1"
+  run_wait "$fix" "$url"
+  assert_equals 0 "$RC" "a green Forgejo PR with a skipped status must exit 0"
+  assert_equals "passed: $url (2 checks)" "$OUT" "a skipped Forgejo status must not count as failed"
+
+  fix=$(new_fix fj-skipped-red)
+  echo '{"state":"failure","statuses":[{"context":"ci / test","status":"failure","target_url":"/o/r/actions/runs/7/jobs/1"},{"context":"merge-request / ci:acceptance:none (pull_request)","status":"skipped","target_url":""}]}' > "$fix/fj-status.1"
+  run_wait "$fix" --tail 2 "$url"
+  assert_equals 1 "$RC" "a real Forgejo failure beside a skipped status must still exit 1"
+  assert_equals "failed: $url (1 of 2 checks failed)" "$(printf '%s\n' "$OUT" | head -n 1)" "only the real failure must count as failed"
+  pass "fm-ci-wait: a skipped Forgejo status counts as skipped, not failed"
+}
+
 # fj_run <id> <index> <workflow> <status>: one Actions run as the runs API lists it.
 fj_run() {
   printf '{"id":%s,"index_in_repo":%s,"workflow_id":"%s","status":"%s","html_url":"https://forgejo.example/o/r/actions/runs/%s"}' "$1" "$2" "$3" "$4" "$2"
@@ -381,6 +397,7 @@ test_not_yet_started
 test_read_error
 test_github_commit
 test_forgejo
+test_forgejo_skipped
 test_forgejo_run_url
 test_forgejo_run_ref
 test_gitlab_delegation
