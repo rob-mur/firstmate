@@ -97,7 +97,11 @@
 # ..."), and an "A = " mark may follow one
 # ("rec A = ...", "recommended B = ..."): that option's value is then the
 # parse's `recommend`. Lowercase "b = " marks after a sentence end may follow
-# a parenthesised one ("(a, recommended) one. b = two. c = three."). Last,
+# a parenthesised one ("(a, recommended) one. b = two. c = three."). An
+# option of the forms above whose text opens with or holds a "[recommended]"
+# or "(recommended)" tag ("(a) [recommended] one. (b) two."), also
+# "preferred", any case, is the recommendation, and its label drops the tag.
+# Last,
 # "Option a: ... Option b: ..." marks (any case) may carry their own
 # recommendation ("Option a is my recommendation: ...", also "is the
 # recommended option" or "is the preferred one"), or a parenthesised one
@@ -256,9 +260,13 @@ FM_BEARINGS_QUESTION_JQ_DEFS='
               | ($m.offset + $m.length) as $s
               | if $i + 1 < ($r | length) then {value: $m.value, text: $q[$s:$r[$i + 1].offset], end: $r[$i + 1].offset}
                 else ($q[$s:] | cut_last) as $t | {value: $m.value, text: $t, end: ($s + ($t | length))} end
-              # "a) post 1, 2, 3 (recommended) b) ..." marks option a as well.
+              # "a) post 1, 2, 3 (recommended) b) ..." marks option a as well, and
+              # so does a "[recommended]" or "(recommended)" tag opening or inside it.
               | "[[:space:]]*\\((?:recommended|preferred)\\)[[:space:].;,]*$" as $after
-              | . + {rec: ($m.rec or (.text | test($after; "i"))), text: (.text | sub($after; ""; "i"))} ] as $o
+              | "^[[:space:]]*[\\[(](?:recommended|preferred)[\\])][[:space:]:;,-]*" as $lead_tag
+              | "[[:space:]]*[\\[(](?:recommended|preferred)[\\])]" as $tag
+              | . + {rec: ($m.rec or (.text | test($after; "i")) or (.text | test($tag; "i"))),
+                     text: (.text | sub($after; ""; "i") | sub($lead_tag; ""; "i") | gsub($tag; ""; "i"))} ] as $o
             | {lead: $q[:$r[0].offset], tail: $q[($o[-1].end):],
                options: [ $o[] | {value, label: (.text | choice_label | captain_terms | phrase_cap)} ]}
             + ([ $o[] | select(.rec) | .value ][0] | if . == null then {} else {recommend: .} end)
