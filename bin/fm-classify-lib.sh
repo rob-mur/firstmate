@@ -447,7 +447,11 @@ _fm_status_declared_wait_scan() {  # <resolve-verb> <legacy-captain-re>
 
 # A condition-aware declared wait: a `paused:` line may say WHEN it expects to
 # clear with `until <YYYY-MM-DDTHH:MM[:SS]Z>` anywhere in its text (UTC only, so
-# no local-zone guess is ever recorded). Prints that time as epoch seconds so a
+# no local-zone guess is ever recorded). A stamped line may also give only the
+# UTC time of day, `until <HH:MM[:SS]Z>`: it means the first such time at or
+# after its own [at=] stamp, less one hour of grace so a time just behind the
+# stamp reads as now rather than tomorrow; an unstamped line has no anchor, so
+# a time of day there declares no time. Prints that time as epoch seconds so a
 # supervisor rechecks the wait when the worker said it would clear instead of on
 # the flat cadence; returns 1 when the line is not a pause or declares no time,
 # or the time is malformed, so a bad token falls back to the cadence rather than
@@ -483,13 +487,24 @@ status_pause_is_overdue() {  # <status-line> <age-seconds> <now-epoch> -> succes
 }
 
 status_paused_until() {  # <status-line> -> epoch on stdout
-  local line=$1 token
+  local line=$1 token at hh mm ss rest until
   status_is_paused "$line" || return 1
   token=$(printf '%s' "$line" \
     | sed -n 's/.*[[:space:]][Uu][Nn][Tt][Ii][Ll][[:space:]]\{1,\}\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z\).*/\1/p; s/.*[[:space:]][Uu][Nn][Tt][Ii][Ll][[:space:]]\{1,\}\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\).*/\1/p' \
     | head -1)
-  [ -n "$token" ] || return 1
-  fm_utc_iso_to_epoch "$token"
+  if [ -n "$token" ]; then
+    fm_utc_iso_to_epoch "$token"
+    return
+  fi
+  token=$(printf '%s' "$line" \
+    | sed -n 's/.*[[:space:]][Uu][Nn][Tt][Ii][Ll][[:space:]]\{1,\}\([0-2][0-9]:[0-5][0-9]\)Z.*/\1:00/p; s/.*[[:space:]][Uu][Nn][Tt][Ii][Ll][[:space:]]\{1,\}\([0-2][0-9]:[0-5][0-9]:[0-5][0-9]\)Z.*/\1/p' \
+    | head -1)
+  [ -n "$token" ] && at=$(status_line_at_epoch "$line") || return 1
+  hh=$((10#${token%%:*})); rest=${token#*:}; mm=$((10#${rest%%:*})); ss=$((10#${rest#*:}))
+  [ "$hh" -le 23 ] || return 1
+  until=$(( at - at % 86400 + hh * 3600 + mm * 60 + ss ))
+  [ "$until" -ge "$(( at - 3600 ))" ] || until=$(( until + 86400 ))
+  printf '%s' "$until"
 }
 
 # --- optional event emission time -------------------------------------------

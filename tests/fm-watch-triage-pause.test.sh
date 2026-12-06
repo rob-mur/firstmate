@@ -1333,14 +1333,15 @@ test_afk_one_shot_never_hands_off_captain_held_under_away_record() {
 # A paused: line naming when the wait clears is rechecked at that time when it
 # falls within the flat cadence, but a distant or mistyped time cannot extend
 # the cadence, and a time that has passed is rechecked at once.
-paused_until_fixture() {  # <name> <until-epoch> <status-age-secs>
-  local name=$1 until=$2 age=$3 dir state statusf window key back
+paused_until_fixture() {  # <name> <until-epoch> <status-age-secs> [status-line]
+  local name=$1 until=$2 age=$3 line=${4-} dir state statusf window key back
   dir=$(make_case "$name"); state="$dir/state"
   window="test:fm-until"
   statusf="$state/until.status"
   printf 'idle, waiting for the reset\n' > "$dir/pane.txt"
   printf 'window=%s\nkind=secondmate\n' "$window" > "$state/until.meta"
-  printf 'paused: rate limit resets, until %s, then resuming\n' "$(iso_utc_at "$until")" > "$statusf"
+  [ -n "$line" ] || line="paused: rate limit resets, until $(iso_utc_at "$until"), then resuming"
+  printf '%s\n' "$line" > "$statusf"
   back=$(( $(date +%s) - age ))
   if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
   else touch -m -d "@$back" "$statusf"; fi
@@ -1415,6 +1416,47 @@ test_paused_until_that_passed_is_rechecked_before_the_cadence() {
   fi
   reap "$UNTIL_PID"
   pass "a declared wait whose until time has passed is rechecked at once, then held to the cadence"
+}
+
+# Regression: a worker in a second mate's home declared
+# `paused [wait=job] [at=<epoch>]: ... until 15:41Z` - a UTC time of day, not a
+# full date - and the watcher read it as an open-ended wait, so its supervisor
+# was not woken when that time passed and was left to the four-hour cadence.
+test_paused_until_time_of_day_that_passed_is_rechecked_before_the_cadence() {
+  local dir state now at due
+  now=$(date +%s); at=$(( now - 5400 )); due=$(( now - 60 ))
+  dir=$(paused_until_fixture until-time-of-day "$due" 60 \
+    "paused [wait=job] [at=$at]: main GPU run .../actions/runs/1063 (and upload 1064) on 3f71c365 until $(date -u -d "@$due" +%H:%MZ 2>/dev/null || date -u -r "$due" +%H:%MZ)")
+  state="$dir/state"
+  until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 \
+    || { reap "$UNTIL_PID"; fail "a declared wait whose time-of-day until passed was not rechecked ahead of the cadence: $(cat "$state/.watch-triage.log" 2>/dev/null)"; }
+  grep -F 'stale: test:fm-until' "$dir/watch.out" >/dev/null || fail "the due recheck did not print a stale wake: $(cat "$dir/watch.out")"
+  grep -F 'declared clearing time has passed' "$dir/watch.out" >/dev/null \
+    || fail "the due recheck did not say the declared time passed: $(cat "$dir/watch.out")"
+  pass "a declared wait naming a UTC time of day that has passed wakes its supervisor at once"
+}
+
+test_paused_until_time_of_day_resolves_against_its_own_stamp() {
+  local got
+  got=$(status_paused_until 'paused [wait=job] [at=1796566308]: main GPU run until 15:41Z') \
+    || fail "a stamped time-of-day until was not read"
+  [ "$got" = 1796571660 ] || fail "time-of-day until resolved to $got, not 2026-12-06T15:41Z (1796571660)"
+  got=$(status_paused_until 'paused [at=1796566308]: run until 15:41:30Z then resume') || fail "a seconds time-of-day until was not read"
+  [ "$got" = 1796571690 ] || fail "seconds time-of-day until resolved to $got"
+  # 23:30Z declaring 00:15Z means the next day, not earlier the same day.
+  got=$(status_paused_until 'paused [at=1796599800]: nightly until 00:15Z') || fail "a past-midnight time-of-day until was not read"
+  [ "$got" = 1796602500 ] || fail "past-midnight until resolved to $got, not the next day's 00:15Z (1796602500)"
+  # A time a few minutes behind the stamp means now, not tomorrow.
+  got=$(status_paused_until 'paused [at=1796566308]: run until 14:05Z') || fail "a just-behind time-of-day until was not read"
+  [ "$got" = 1796565900 ] || fail "just-behind until resolved to $got, not the same day's 14:05Z (1796565900)"
+  status_paused_until 'paused: run until 15:41Z' >/dev/null \
+    && fail "an unstamped time-of-day until was anchored on a guessed time"
+  status_paused_until 'paused [at=1796566308]: run until 25:41Z' >/dev/null \
+    && fail "an impossible hour was accepted"
+  got=$(status_paused_until 'paused [at=1796566308]: run until 2026-12-07T09:00Z') || fail "a full-date until stopped parsing"
+  [ "$got" = 1796634000 ] || fail "full-date until resolved to $got"
+  pass "a time-of-day until resolves against the line's own stamp and needs one"
 }
 
 test_pause_ceiling_dated_overdue_pause_opens_one_decision() {
@@ -2157,6 +2199,8 @@ fm_test_run \
   test_paused_until_near_future_is_quiet_before_the_cadence \
   test_paused_until_wrong_year_is_bounded_by_the_cadence \
   test_paused_until_that_passed_is_rechecked_before_the_cadence \
+  test_paused_until_time_of_day_that_passed_is_rechecked_before_the_cadence \
+  test_paused_until_time_of_day_resolves_against_its_own_stamp \
   test_pause_ceiling_dated_overdue_pause_opens_one_decision \
   test_pause_ceiling_absent_keeps_old_pauses_on_the_recheck \
   test_pending_park_record_still_rechecks_an_overdue_declared_wait \
