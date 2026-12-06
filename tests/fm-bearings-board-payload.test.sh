@@ -867,6 +867,37 @@ test_lettered_choices_win_over_a_numbered_problem_list() {
   pass "lettered choices win over a numbered problem list, and the recommended one is the recommendation"
 }
 
+# A worker often tags its recommended option inside the option text - "(a)
+# [recommended] ..." or "(a) ... (recommended) ..." - instead of on the mark.
+# That tag is the card's recommend_value, so the board build does not flag the
+# card as unrecommended, and the label drops the tag.
+test_a_recommended_tag_inside_an_option_is_the_card_recommendation() {
+  local snap="$TMP_ROOT/tagged-rec.json" p
+  write_snapshot "$TMP_ROOT/tagged-rec-base.json"
+  jq '.decisions_open += [
+        {id: "board/pin-lead", key: "status.board.pin-lead.default", verb: "needs-decision", source: "status", task: "pin-lead", decision_key: "default", mate: "board", owner: "board",
+         title: "pin-lead", title_full: "pin-lead",
+         reason_full: "A probe on PR 150 shows a comment in the help header is recorded with no block. Which behaviour should the new scenario pin? (a) [recommended] the prototype'"'"'s behaviour: the record names block top. (b) PR 150'"'"'s behaviour: the record has no block.",
+         question: "A probe on PR 150 shows a comment in the help header is recorded with no block. Which behaviour should the new scenario pin? (a) [recommended] the prototype'"'"'s behaviour: the record names block top. (b) PR 150'"'"'s behaviour: the record has no block.",
+         summary: "which behaviour to pin"},
+        {id: "board/pin-mid", key: "status.board.pin-mid.default", verb: "needs-decision", source: "status", task: "pin-mid", decision_key: "default", mate: "board", owner: "board",
+         title: "pin-mid", title_full: "pin-mid",
+         reason_full: "Which cache should the build keep? (a) the shared cache. (b) the per-task (recommended) cache, so runs never collide.",
+         summary: "which cache to keep"}]' \
+    "$TMP_ROOT/tagged-rec-base.json" > "$snap"
+  p=$("$GEN" --snapshot "$snap") || fail "the generator failed"
+  assert_equals "a" \
+    "$(jq -r '.captains_call[] | select(.key == "status.board.pin-lead.default") | .recommend_value // "unset"' <<<"$p")" \
+    "a leading [recommended] tag is not the card recommendation"
+  assert_equals "b" \
+    "$(jq -r '.captains_call[] | select(.key == "status.board.pin-mid.default") | .recommend_value // "unset"' <<<"$p")" \
+    "a (recommended) tag inside an option is not the card recommendation"
+  assert_equals "false" \
+    "$(jq -r '[.captains_call[] | select(.key | startswith("status.board.")) | .options[].label | test("recommended"; "i")] | any' <<<"$p")" \
+    "an option label keeps its recommended tag"
+  pass "a recommended tag inside an option is the card recommendation"
+}
+
 test_a_task_status_question_becomes_a_card_and_a_wait_a_waiting_row() {
   local snap="$TMP_ROOT/status.json" p
   write_snapshot "$TMP_ROOT/status-base.json"
@@ -2999,6 +3030,7 @@ fm_test_run \
   test_every_question_card_gets_real_default_choices \
   test_a_task_status_question_becomes_a_card_and_a_wait_a_waiting_row \
   test_lettered_choices_win_over_a_numbered_problem_list \
+  test_a_recommended_tag_inside_an_option_is_the_card_recommendation \
   test_a_keyless_blocked_line_naming_a_dependency_waits_instead_of_a_card \
   test_urls_in_a_question_become_card_links \
   test_a_tailnet_review_page_link_and_a_review_card_get_choices \
