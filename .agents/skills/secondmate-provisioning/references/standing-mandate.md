@@ -1,6 +1,6 @@
 # Standing mandate: resume and wind-down
 
-Read this when a `check: secondmate <id> stopped with standing work` notification arrives, when the board shows a `stopped-<id>` row, or when a standing-work mate needs to stop for a while.
+Read this when a `check: secondmate <id> stopped with standing work` or `check: secondmate <id> made no progress` notification arrives, when the board shows a `stopped-<id>` row, or when a standing-work mate needs to stop for a while.
 [`docs/configuration.md`](../../../../docs/configuration.md#stopped-standing-work) owns the stopped rule, its thresholds, and the rest record; this file owns only the steer text.
 
 ## Resume a stopped mate
@@ -20,6 +20,15 @@ If nothing in your scope can move, do exactly one of these and say which in your
 
 Send it once per stop episode.
 If the same mate stops again without doing (a), (b), or (c), raise its charter with the captain rather than repeating the steer.
+
+## A mate that made no progress
+
+A `check: secondmate <id> made no progress for <n>m: <evidence>` notification means the mate had a live worker, or was a quiet `drive` mate with no fresh summary, and nothing in its home moved past the threshold or past the end of a declared wait ([`docs/configuration.md`](../../../../docs/configuration.md#secondmate-progress-check)).
+Read the evidence first: it names the stuck worker and its last line, or says nothing is in flight.
+Reconcile the mate with `bin/fm-crew-state.sh` and its board row, and resolve anything it waits on from main.
+When the mate is simply quiet, steer it once through `bin/fm-send.sh` to check the named worker or wait and move it on; use the resume steer above when nothing is in flight.
+When its endpoint is dead or confused, follow `references/recovery.md` instead.
+The notification comes once per episode; a mate that moves and then freezes again sends a new one.
 
 ## Wind a mate down
 
