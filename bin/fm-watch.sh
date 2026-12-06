@@ -229,8 +229,10 @@
 #                          FM_SECONDMATE_PROGRESS_STALL_SECS, or for
 #                          FM_SECONDMATE_PROGRESS_WAIT_GRACE_SECS past the end
 #                          of a declared wait; one wake per no-movement
-#                          episode, re-armed only when the mate moves
-#                          (bin/fm-secondmate-progress-lib.sh)
+#                          episode, re-armed only when the mate moves; a
+#                          worker whose latest line is done is not live, and a
+#                          mate in config/secondmate-work-hours is checked only
+#                          inside its hours (bin/fm-secondmate-progress-lib.sh)
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
@@ -1442,13 +1444,15 @@ secondmate_stopped_tick() {
 # starts a new episode, so the parent wakes once per stall and again only after
 # the mate has moved and then frozen again.  The stall is due STALL_SECS after
 # the last movement, or WAIT_GRACE_SECS after a declared wait ended when that
-# end came after the last movement.  It only wakes this home; it never steers
+# end came after the last movement.  A mate named in config/secondmate-work-hours
+# is skipped outside its hours, and a stall counts only from the window opening.
+# It only wakes this home; it never steers
 # the mate or writes anything in its home.  Remote mates are not readable here.
 secondmate_progress_tick() {
   local tick_marker="$STATE/.secondmate-progress-tick"
   [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_PROGRESS_TICK_SECS" ] || return 0
   touch "$tick_marker" || return 1
-  local now meta id home posture marker fp old_fp since woken due mins notify_key reason queued first_reason=''
+  local now meta id home posture marker fp old_fp since woken opened base due mins notify_key reason queued first_reason=''
   now=$(( $(date +%s) ))
   [ -f "$DATA/secondmates.md" ] || return 0
   for meta in "$STATE"/*.meta; do
@@ -1476,10 +1480,13 @@ secondmate_progress_tick() {
       continue
     fi
     [ "$woken" != 1 ] || continue
+    opened=$(fm_secondmate_progress_work_window "$CONFIG/secondmate-work-hours" "$id" "$now") || continue
     fm_secondmate_progress_expectation "$home" "$STATE" "$id" "$posture" "$now"
     [ "$SM_PROGRESS_EXPECT" = 1 ] || continue
-    due=$((since + SECONDMATE_PROGRESS_STALL_SECS))
-    if [ -n "$SM_PROGRESS_WAIT_UNTIL" ] && [ "$SM_PROGRESS_WAIT_UNTIL" -ge "$since" ]; then
+    base=$since
+    [ -z "$opened" ] || [ "$opened" -le "$base" ] || base=$opened
+    due=$((base + SECONDMATE_PROGRESS_STALL_SECS))
+    if [ -n "$SM_PROGRESS_WAIT_UNTIL" ] && [ "$SM_PROGRESS_WAIT_UNTIL" -ge "$base" ]; then
       due=$((SM_PROGRESS_WAIT_UNTIL + SECONDMATE_PROGRESS_WAIT_GRACE_SECS))
     fi
     [ "$now" -ge "$due" ] || continue

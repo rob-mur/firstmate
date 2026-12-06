@@ -23,7 +23,8 @@
 #                               among its workers, or empty
 #       SM_PROGRESS_EVIDENCE    one line naming what looks stuck
 #     A mate owes movement when it has a live worker (any posture), or when it
-#     is a drive mate with nothing in flight. It owes none while on an active
+#     is a drive mate with nothing in flight. A worker whose own latest event is
+#     done has finished and is not in flight, however old that line is. It owes none while on an active
 #     rest, while its own latest report to the parent is an open question or
 #     blocker (the parent owns the next step), while that report is a pause
 #     whose end has not passed, or while every worker sits in a declared wait
@@ -33,6 +34,13 @@
 #     one stop never wakes the parent twice; only a drive mate whose summary is
 #     missing or stale owes movement here. Routed, duty, and scheduled mates
 #     with nothing in flight are idle by design.
+#
+#   fm_secondmate_progress_work_window <schedule-file> <id> <now>
+#     Applies the parent's optional work-hours schedule for one mate. Returns 1
+#     when the schedule names the mate and <now> is outside every window it
+#     lists; otherwise returns 0 and prints the epoch the current window opened,
+#     or nothing when the mate has no schedule. The watcher counts a stall only
+#     from that opening, so time outside work hours never counts toward one.
 
 fm_secondmate_progress_children() { # <home> -> child meta paths, one per line
   local meta kind
@@ -128,6 +136,8 @@ fm_secondmate_progress_expectation() { # <home> <parent-state> <id> <posture> <n
     [ -n "$meta" ] || continue
     name=${meta##*/}
     name=${name%.meta}
+    line=$(last_crew_status_line "$home/state/$name.status")
+    [ "$(status_line_verb "$line")" != "done" ] || continue
     n=$((n + 1))
     line=$(last_status_line "$home/state/$name.status")
     wait=$(status_declared_wait_line "$home/state/$name.status")
@@ -161,4 +171,73 @@ fm_secondmate_progress_expectation() { # <home> <parent-state> <id> <posture> <n
   fi
   SM_PROGRESS_EXPECT=1
   SM_PROGRESS_EVIDENCE="drive posture with nothing in flight and no fresh idle summary"
+}
+
+# A weekday name as its ISO number, or 1 for anything else.
+fm_secondmate_progress_day() { # <Mon..Sun> -> 1..7
+  case "$1" in
+    Mon) printf '1\n' ;; Tue) printf '2\n' ;; Wed) printf '3\n' ;; Thu) printf '4\n' ;;
+    Fri) printf '5\n' ;; Sat) printf '6\n' ;; Sun) printf '7\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Day-of-week set as ISO numbers (1=Mon .. 7=Sun) on one line, or 1 when the
+# spec is not daily, a day name, a Mon-Fri range, or a comma list of those.
+fm_secondmate_progress_days() { # <spec> -> "1 2 3 4 5"
+  local spec=$1 part a b i out='' d
+  [ "$spec" != daily ] || { printf '1 2 3 4 5 6 7\n'; return 0; }
+  [ -n "$spec" ] || return 1
+  local IFS=,
+  for part in $spec; do
+    case "$part" in
+      *-*)
+        a=$(fm_secondmate_progress_day "${part%%-*}") || return 1
+        b=$(fm_secondmate_progress_day "${part#*-}") || return 1
+        [ "$a" -le "$b" ] || return 1
+        for ((i = a; i <= b; i++)); do out="$out $i"; done
+        ;;
+      *) d=$(fm_secondmate_progress_day "$part") || return 1; out="$out $d" ;;
+    esac
+  done
+  printf '%s\n' "${out# }"
+}
+
+# Minutes since midnight for HH:MM (00:00 to 24:00), or 1 when malformed.
+fm_secondmate_progress_minutes() { # <HH:MM>
+  local h m
+  case "$1" in [0-2][0-9]:[0-5][0-9]) ;; *) return 1 ;; esac
+  h=$((10#${1%%:*}))
+  m=$((10#${1#*:}))
+  [ $((h * 60 + m)) -le 1440 ] || return 1
+  printf '%s\n' $((h * 60 + m))
+}
+
+fm_secondmate_progress_work_window() { # <schedule-file> <id> <now>
+  local file=$1 id=$2 now=$3 mate days span tz extra set start end clock dow hh mm ss cur named=0
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  while read -r mate days span tz extra; do
+    [ "$mate" = "$id" ] || continue
+    # A malformed line is ignored, so it can only leave a stall check on.
+    [ -z "$extra" ] || continue
+    set=$(fm_secondmate_progress_days "$days") || continue
+    start=$(fm_secondmate_progress_minutes "${span%%-*}") || continue
+    end=$(fm_secondmate_progress_minutes "${span#*-}") || continue
+    [ "$start" -lt "$end" ] || continue
+    case "$tz" in *[!A-Za-z0-9/_+-]*) continue ;; esac
+    if [ -n "$tz" ]; then
+      clock=$(TZ=$tz date -d "@$now" '+%u %H %M %S' 2>/dev/null || TZ=$tz date -r "$now" '+%u %H %M %S' 2>/dev/null) || continue
+    else
+      clock=$(date -d "@$now" '+%u %H %M %S' 2>/dev/null || date -r "$now" '+%u %H %M %S' 2>/dev/null) || continue
+    fi
+    read -r dow hh mm ss <<< "$clock"
+    named=1
+    case " $set " in *" $dow "*) ;; *) continue ;; esac
+    cur=$((10#$hh * 60 + 10#$mm))
+    if [ "$cur" -ge "$start" ] && [ "$cur" -lt "$end" ]; then
+      printf '%s\n' $((now - (cur - start) * 60 - 10#$ss))
+      return 0
+    fi
+  done < "$file"
+  [ "$named" = 0 ]
 }
