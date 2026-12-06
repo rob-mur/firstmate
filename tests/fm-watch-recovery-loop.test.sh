@@ -248,7 +248,17 @@ try {
   await Promise.all([command("fm-procevent.sh", "reconcile"), command("fm-procevent.sh", "reconcile")]);
   if (!captured) writeFileSync(`${state}/.watcher-down`, "pending:downtime:empty.1.fixture\n", { mode: 0o600 });
   await tool.execute("initial-arm", {}, undefined, undefined, {});
-  await waitFor(() => deliveries().length >= 1 && read(".watcher-down").startsWith("announced:handling:"), "first delivery and handling successor");
+  // A clean restart with an empty queue and no open decision is quiet: the
+  // arm check marks the episode announced and the next real wake's drain
+  // acknowledges it, so the empty control expects no announcement at all.
+  const base = captured ? 1 : 0;
+  if (captured) {
+    await waitFor(() => deliveries().length >= 1 && read(".watcher-down").startsWith("announced:handling:"), "first delivery and handling successor");
+  } else {
+    await waitFor(() => read(".watcher-down").startsWith("announced:") && read(".watch.lock/pid") !== "", "quiet restart announced without a wake");
+    await sleep(1200);
+    if (deliveries().length !== 0) throw new Error(`quiet clean restart woke main: ${deliveries().join(" || ")}`);
+  }
   const successor = read(".watch.lock/pid");
   const beat = statSync(`${state}/.last-watcher-beat`).mtimeMs;
   for (let cycle = 0; cycle < 4; cycle++) {
@@ -256,7 +266,7 @@ try {
     await Promise.all([command("fm-procevent.sh", "reconcile"), command("fm-procevent.sh", "reconcile")]);
     await tool.execute(`rearm-${cycle}`, {}, undefined, undefined, {});
     await sleep(1200);
-    if (deliveries().length !== 1) throw new Error(`recovery flood for one unresolved result: ${deliveries().length} announcements`);
+    if (deliveries().length !== base) throw new Error(`recovery flood for one unresolved result: ${deliveries().length} announcements`);
     if (rows().length !== (captured ? 1 : 0)) throw new Error(`duplicate queued result: ${JSON.stringify(rows())}`);
     if (captured && existsSync(`${state}/procevent-inbox/review.1.handled`)) throw new Error("publication acknowledged the result");
   }
@@ -266,13 +276,13 @@ try {
   if (captured && rows()[0][3] !== "procevent:review:1") throw new Error("result identity was lost");
   const sources = await command("fm-procevent.sh", "list");
   if (!/^idle\s+lavish\s+live\s+0$/m.test(sources.stdout)) throw new Error(`idle long-poll source was not live: ${sources.stdout}`);
-  console.log(`REPEATED_REARM_${process.env.TEST_MODE}: announcements=1 rows=${rows().length} cycles=4 concurrent-publishers=2 beacon=advanced`);
+  console.log(`REPEATED_REARM_${process.env.TEST_MODE}: announcements=${base} rows=${rows().length} cycles=4 concurrent-publishers=2 beacon=advanced`);
 
   // New logical work must reopen recovery even while the first is unhandled.
   capture(2);
   await command("fm-procevent.sh", "reconcile");
-  await waitFor(() => deliveries().length >= 2 && read(".watcher-down").startsWith("announced:handling:"), "distinct result delivery");
-  if (deliveries().length !== 2 || !rows().some((row) => row[3] === "procevent:review:2")) throw new Error("distinct result was swallowed");
+  await waitFor(() => deliveries().length >= base + 1 && read(".watcher-down").startsWith("announced:handling:"), "distinct result delivery");
+  if (deliveries().length !== base + 1 || !rows().some((row) => row[3] === "procevent:review:2")) throw new Error("distinct result was swallowed");
   if (captured) await command("fm-procevent.sh", "handled", "review", "1");
   await command("fm-procevent.sh", "handled", "review", "2");
   const drain = await command("fm-wake-drain.sh");
