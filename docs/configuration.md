@@ -1747,6 +1747,7 @@ Every `FM_SECONDMATE_PROGRESS_TICK_SECS` seconds (default 300) it takes a finger
 Watcher bookkeeping files are not part of it, and the check never writes to the mate home.
 
 - A mate owes movement when it has any live worker, whatever its posture, or when it is a `drive` mate with nothing in flight whose summary is missing or more than 30 minutes old; a fresh summary leaves a quiet drive mate to the stopped rule above.
+  A worker whose own latest status line is `done` has finished and is not live, however old that line is.
 - A routed, duty, or scheduled mate with nothing in flight is idle by design and never stalls.
 - It owes nothing during an active rest, while its own latest parent-channel line is a `needs-decision` or `blocked` line, while that line is a pause whose `until` time has not passed, or while every worker's declared wait is open-ended or has an `until` time that has not passed.
   A time-of-day `until HH:MMZ` on a stamped line is resolved by the shared `status_paused_until` rule in `bin/fm-classify-lib.sh`.
@@ -1755,6 +1756,11 @@ Watcher bookkeeping files are not part of it, and the check never writes to the 
 - It wakes once per no-movement episode, kept in the main home's `state/.secondmate-progress-<id>`; any movement starts a new episode, so a mate that moves and freezes again wakes again.
   The check only wakes the main home; it never steers the mate or reaches the captain.
 - Remote mates and homes whose `.fm-secondmate-home` names another mate are skipped.
+- A mate named in the optional main-home file `config/secondmate-work-hours` is checked only inside its work hours, and a stall counts only from the moment the current window opened, so a Monday-morning check never counts the weekend.
+  Each line is `<id> <days> <HH:MM>-<HH:MM> [<timezone>]`, for example `intake Mon-Fri 08:00-19:00 Europe/London`.
+  `<days>` is `daily`, a weekday name such as `Mon`, a range such as `Mon-Fri`, or a comma list of those; the end time is exclusive, may be `24:00`, and must come after the start; the timezone is an IANA name and defaults to the watcher's local time.
+  A mate with several lines is inside its hours when any line matches.
+  A malformed line is ignored, and a mate with no valid line, or no file at all, is checked at every hour.
 
 Set the three knobs in `config/watch.env` when the defaults do not fit; [`bin/fm-secondmate-progress-lib.sh`](../bin/fm-secondmate-progress-lib.sh) owns the fingerprint and the owes-movement rule, and the [standing-mandate reference](../.agents/skills/secondmate-provisioning/references/standing-mandate.md) owns the response.
 
