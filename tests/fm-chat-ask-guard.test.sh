@@ -130,6 +130,8 @@ To finish: run \`snrs\` on the desktop and the laptop; on the work laptop run \`
   expect block imperative-lead-in "PR 62 merged. The enablement steps are in its description." "steps are in"
   expect silent imperative-status "I ran the tests; all pass."
   expect silent imperative-noun-run "Run 42 failed on a flaky test, so I re-ran it and it passed."
+  expect silent imperative-noun-merge-requests "Merge requests from forks that skipped the real pipeline are now blocked."
+  expect block imperative-merge-the-request "Merge the request from the fork once its pipeline is green." "Merge the request"
   pass "a bare imperative step for the captain blocks, including inline code; a plain status sentence passes"
 }
 
