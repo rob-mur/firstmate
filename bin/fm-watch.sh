@@ -233,6 +233,16 @@
 #                          budget and is parked until a probe reads it live
 #                          again (FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS and
 #                          FM_SECONDMATE_LIVENESS_WINDOW_SECS)
+#   check: secondmate <id> made no progress for <n>m: <evidence>
+#                          a local secondmate that owes movement (a live worker
+#                          under any posture, or a drive mate with nothing in
+#                          flight and no fresh summary) left every movement
+#                          record in its home unchanged for
+#                          FM_SECONDMATE_PROGRESS_STALL_SECS, or for
+#                          FM_SECONDMATE_PROGRESS_WAIT_GRACE_SECS past the end
+#                          of a declared wait; one wake per no-movement
+#                          episode, re-armed only when the mate moves
+#                          (bin/fm-secondmate-progress-lib.sh)
 # For normal supervision, resume the session-start primary-harness protocol
 # after each printed reason. Direct duplicate invocations of this script still
 # no-op through the watcher singleton lock. A live holder whose beacon is stale
@@ -346,6 +356,9 @@ WATCH_HOME_EXISTED=0
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-standing-mandate-lib.sh
 . "$SCRIPT_DIR/fm-standing-mandate-lib.sh"
+# Read-only movement facts for a local secondmate home (secondmate_progress_tick).
+# shellcheck source=bin/fm-secondmate-progress-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-progress-lib.sh"
 # Usage-limit waits: bin/fm-usage-limit-lib.sh owns reading the pane's limit
 # wording, reset time and login headroom; usage_limit_stale_gate below owns the
 # stale deferral and the one reset nudge, and usage_limit_autoclear the early clear.
@@ -455,6 +468,12 @@ SECONDMATE_STOPPED_WAKE_SECS=${FM_SECONDMATE_STOPPED_WAKE_SECS:-3600}
 case "$SECONDMATE_STOPPED_WAKE_SECS" in ''|*[!0-9]*|0) SECONDMATE_STOPPED_WAKE_SECS=3600 ;; esac
 SECONDMATE_STOPPED_TICK_SECS=${FM_SECONDMATE_STOPPED_TICK_SECS:-300}
 case "$SECONDMATE_STOPPED_TICK_SECS" in ''|*[!0-9]*) SECONDMATE_STOPPED_TICK_SECS=300 ;; esac
+SECONDMATE_PROGRESS_TICK_SECS=${FM_SECONDMATE_PROGRESS_TICK_SECS:-300}
+case "$SECONDMATE_PROGRESS_TICK_SECS" in ''|*[!0-9]*) SECONDMATE_PROGRESS_TICK_SECS=300 ;; esac
+SECONDMATE_PROGRESS_STALL_SECS=${FM_SECONDMATE_PROGRESS_STALL_SECS:-1800}
+case "$SECONDMATE_PROGRESS_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_PROGRESS_STALL_SECS=1800 ;; esac
+SECONDMATE_PROGRESS_WAIT_GRACE_SECS=${FM_SECONDMATE_PROGRESS_WAIT_GRACE_SECS:-900}
+case "$SECONDMATE_PROGRESS_WAIT_GRACE_SECS" in ''|*[!0-9]*) SECONDMATE_PROGRESS_WAIT_GRACE_SECS=900 ;; esac
 HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
 case "$HOME_SUMMARY_INTERVAL" in
   ''|*[!0-9]*|0) HOME_SUMMARY_INTERVAL=300 ;;
@@ -1429,6 +1448,70 @@ secondmate_stopped_tick() {
       fm_wake_append check "$notify_key" "$reason" || return 1
     fi
     printf '%s\n' "$since" > "$marker" || return 1
+    [ -n "$first_reason" ] || first_reason=$reason
+  done
+  [ -z "$first_reason" ] || wake "$first_reason"
+  return 0
+}
+
+# A local mate that owes movement but has not moved is stalled even when its
+# pane looks healthy: a worker whose declared wait ended with nothing after it,
+# or a drive mate that went quiet without publishing a summary.
+# bin/fm-secondmate-progress-lib.sh owns the movement fingerprint and whether the
+# mate owes movement; this tick owns the cadence and the episode record
+# state/.secondmate-progress-<id> (fp=, since=, woken=).  A changed fingerprint
+# starts a new episode, so the parent wakes once per stall and again only after
+# the mate has moved and then frozen again.  The stall is due STALL_SECS after
+# the last movement, or WAIT_GRACE_SECS after a declared wait ended when that
+# end came after the last movement.  It only wakes this home; it never steers
+# the mate or writes anything in its home.  Remote mates are not readable here.
+secondmate_progress_tick() {
+  local tick_marker="$STATE/.secondmate-progress-tick"
+  [ "$(age_of "$tick_marker")" -ge "$SECONDMATE_PROGRESS_TICK_SECS" ] || return 0
+  touch "$tick_marker" || return 1
+  local now meta id home posture marker fp old_fp since woken due mins notify_key reason queued first_reason=''
+  now=$(( $(date +%s) ))
+  [ -f "$DATA/secondmates.md" ] || return 0
+  for meta in "$STATE"/*.meta; do
+    [ -e "$meta" ] || continue
+    [ "$(fm_meta_get "$meta" kind 2>/dev/null || true)" = secondmate ] || continue
+    [ -z "$(fm_meta_get "$meta" remote_host 2>/dev/null || true)" ] || continue
+    id=${meta##*/}
+    id=${id%.meta}
+    case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    marker="$STATE/.secondmate-progress-$id"
+    home=$(fm_meta_get "$meta" home 2>/dev/null || true)
+    if [ -z "$home" ] || [ ! -d "$home/state" ] ||
+      [ "$(head -n 1 "$home/.fm-secondmate-home" 2>/dev/null || true)" != "$id" ]; then
+      rm -f "$marker"
+      continue
+    fi
+    posture=$(secondmate_registry_posture "$DATA/secondmates.md" "$id" 2>/dev/null || true)
+    fp=$(fm_secondmate_progress_fingerprint "$home" "$STATE" "$id")
+    old_fp=$(sed -n 's/^fp=//p' "$marker" 2>/dev/null | head -1)
+    since=$(sed -n 's/^since=//p' "$marker" 2>/dev/null | head -1)
+    woken=$(sed -n 's/^woken=//p' "$marker" 2>/dev/null | head -1)
+    case "$since" in ''|*[!0-9]*) old_fp= ;; esac
+    if [ "$fp" != "$old_fp" ]; then
+      printf 'fp=%s\nsince=%s\nwoken=0\n' "$fp" "$now" > "$marker" || return 1
+      continue
+    fi
+    [ "$woken" != 1 ] || continue
+    fm_secondmate_progress_expectation "$home" "$STATE" "$id" "$posture" "$now"
+    [ "$SM_PROGRESS_EXPECT" = 1 ] || continue
+    due=$((since + SECONDMATE_PROGRESS_STALL_SECS))
+    if [ -n "$SM_PROGRESS_WAIT_UNTIL" ] && [ "$SM_PROGRESS_WAIT_UNTIL" -ge "$since" ]; then
+      due=$((SM_PROGRESS_WAIT_UNTIL + SECONDMATE_PROGRESS_WAIT_GRACE_SECS))
+    fi
+    [ "$now" -ge "$due" ] || continue
+    mins=$(( (now - since) / 60 ))
+    notify_key="secondmate-progress-$id-$since"
+    reason="check: secondmate $id made no progress for ${mins}m: $SM_PROGRESS_EVIDENCE"
+    queued=$(fm_wake_queued_keys check)
+    if ! printf '%s\n' "$queued" | grep -Fx "$notify_key" >/dev/null 2>&1; then
+      fm_wake_append check "$notify_key" "$reason" || return 1
+    fi
+    printf 'fp=%s\nsince=%s\nwoken=1\n' "$fp" "$since" > "$marker" || return 1
     [ -n "$first_reason" ] || first_reason=$reason
   done
   [ -z "$first_reason" ] || wake "$first_reason"
@@ -5416,6 +5499,13 @@ while :; do
   # A drive mate stopped with standing work wakes this home once per episode.
   secondmate_stopped_tick || {
     echo "watcher: secondmate stopped-mandate check failed" >&2
+    exit 1
+  }
+
+  # A local mate that owes movement and has not moved wakes this home once per
+  # no-movement episode.
+  secondmate_progress_tick || {
+    echo "watcher: secondmate progress check failed" >&2
     exit 1
   }
 
