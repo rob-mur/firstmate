@@ -274,8 +274,102 @@ test_incident_shape_wakes_after_the_grace() {
   pass "the workload-pruner incident shape wakes the parent once, 15 minutes after the wait ended"
 }
 
+# A work-hours schedule line for mate sm in an Etc/GMT zone chosen so the local
+# clock now reads about midday, so <from>-<to> local windows sit safely around now.
+work_hours_line() {  # <days> <from-offset-minutes> <to-offset-minutes>
+  local now h off zone cur
+  now=$(date +%s)
+  h=$((10#$(date -u -d "@$now" +%H 2>/dev/null || date -u -r "$now" +%H)))
+  off=$((12 - h))
+  if [ "$off" -ge 0 ]; then zone="Etc/GMT-$off"; else zone="Etc/GMT+$((-off))"; fi
+  cur=$(( 10#$(TZ=$zone date -d "@$now" +%H 2>/dev/null || TZ=$zone date -r "$now" +%H) * 60 \
+    + 10#$(TZ=$zone date -d "@$now" +%M 2>/dev/null || TZ=$zone date -r "$now" +%M) ))
+  printf 'sm %s %02d:%02d-%02d:%02d %s\n' "$1" $(((cur + $2) / 60)) $(((cur + $2) % 60)) \
+    $(((cur + $3) / 60)) $(((cur + $3) % 60)) "$zone"
+}
+
+# The intake incident: a duty mate whose only child meta is a stale record
+# whose latest line is a done from 13 days earlier, checked on a Sunday evening.
+test_stale_done_child_is_not_in_flight() {
+  local out now
+  now=$(date +%s)
+  new_world intake 'duty offered-item-taken'
+  add_worker pinocchio-litellm-mr
+  printf 'done [at=%s]: ready in branch fm/pinocchio-litellm-mr\n' "$((now - 13 * 86400))" \
+    >> "$W_SM/state/pinocchio-litellm-mr.status"
+  watcher_tick >/dev/null
+  backdate 2000
+  out=$(watcher_tick)
+  assert_equals "$out" "" "a duty mate whose only worker reported done long ago woke the parent"
+
+  new_world intake-hours 'duty offered-item-taken'
+  add_worker pinocchio-litellm-mr
+  printf 'done [at=%s]: ready in branch fm/pinocchio-litellm-mr\n' "$((now - 13 * 86400))" \
+    >> "$W_SM/state/pinocchio-litellm-mr.status"
+  work_hours_line Mon-Fri -180 -120 > "$W_MAIN/config/secondmate-work-hours"
+  watcher_tick >/dev/null
+  backdate 2000
+  out=$(watcher_tick)
+  assert_equals "$out" "" "the intake shape outside work hours woke the parent"
+
+  new_world done-and-live 'duty offered-item-taken'
+  add_worker old
+  printf 'done [at=%s]: finished\n' "$((now - 13 * 86400))" >> "$W_SM/state/old.status"
+  printf 'resolved [at=%s]: landed\n' "$((now - 13 * 86400))" >> "$W_SM/state/old.status"
+  add_worker live
+  watcher_tick >/dev/null
+  backdate 2000
+  out=$(watcher_tick)
+  assert_contains "$out" "WAKE check: secondmate sm made no progress for 33m: 1 worker(s) in flight; latest live: working: started" \
+    "a stalled live worker beside a finished one did not wake the parent once"
+  out=$(watcher_tick)
+  assert_equals "$out" "" "the stalled live worker woke the parent twice"
+  pass "a worker whose latest report is done is not in flight; a live one still wakes once"
+}
+
+test_work_hours_mate() {
+  local out
+  new_world hours-in 'duty offered-item-taken'
+  add_worker t1
+  work_hours_line daily -180 180 > "$W_MAIN/config/secondmate-work-hours"
+  watcher_tick >/dev/null
+  backdate 2000
+  out=$(watcher_tick)
+  assert_contains "$out" "WAKE check: secondmate sm made no progress for 33m" "a work-hours mate stalled inside its hours did not wake the parent"
+  out=$(watcher_tick)
+  assert_equals "$out" "" "a work-hours mate woke the parent twice in one episode"
+
+  new_world hours-out 'duty offered-item-taken'
+  add_worker t1
+  work_hours_line daily 120 180 > "$W_MAIN/config/secondmate-work-hours"
+  watcher_tick >/dev/null
+  backdate 100000
+  out=$(watcher_tick)
+  assert_equals "$out" "" "a work-hours mate stalled outside its hours woke the parent"
+
+  new_world hours-opened 'duty offered-item-taken'
+  add_worker t1
+  work_hours_line daily -10 180 > "$W_MAIN/config/secondmate-work-hours"
+  watcher_tick >/dev/null
+  backdate 100000
+  out=$(watcher_tick)
+  assert_equals "$out" "" "a stall counted time from before the work-hours window opened"
+
+  new_world hours-other 'duty offered-item-taken'
+  add_worker t1
+  work_hours_line daily 120 180 | sed 's/^sm /other /' > "$W_MAIN/config/secondmate-work-hours"
+  printf 'sm Mon-Fri 9:00-18:00\n' >> "$W_MAIN/config/secondmate-work-hours"
+  watcher_tick >/dev/null
+  backdate 2000
+  out=$(watcher_tick)
+  assert_contains "$out" "WAKE check: secondmate sm made no progress" \
+    "a mate with no valid schedule line of its own was skipped"
+  pass "a work-hours mate wakes once inside its hours, never outside, counting from the opening"
+}
+
 fm_test_run test_idle_routed_mate_never_wakes test_moving_drive_mate_never_wakes \
   test_frozen_mate_wakes_once_per_episode test_drive_mate_with_nothing_in_flight \
   test_declared_wait_not_expired_is_healthy test_expired_wait_with_no_movement_wakes \
   test_mate_waiting_on_parent_is_healthy test_unreadable_or_remote_mates_are_skipped \
-  test_incident_shape_wakes_after_the_grace
+  test_incident_shape_wakes_after_the_grace test_stale_done_child_is_not_in_flight \
+  test_work_hours_mate
