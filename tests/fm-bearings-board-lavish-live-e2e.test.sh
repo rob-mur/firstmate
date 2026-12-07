@@ -39,9 +39,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 fm_live_gate default-on FM_BEARINGS_LAVISH_LIVE lavish-axi jq curl
 
-# A guard must never open a browser tab on the host running it: the board build's
-# reopen and this guard's own session reads would each launch one otherwise.
-export LAVISH_AXI_NO_OPEN=1
+# The guard runs its own Lavish server: a private port, never the shared 4387
+# the captain's live board is on, a state directory of its own, and never a
+# browser tab on the host (the board build's reopen and this guard's own
+# session reads would each launch one otherwise).
+fm_test_real_lavish || { printf 'not ok - no private Lavish server port for the guard\n' >&2; exit 1; }
 
 pass() { printf 'ok - %s\n' "$1"; }
 note() { printf '# %s\n' "$1"; }
@@ -54,6 +56,8 @@ cleanup() {
       || lavish-axi end "$LAB/.lavish/bearings-board.html" >/dev/null 2>&1 || true
     rm -rf "$LAB"
   }
+  lavish-axi stop >/dev/null 2>&1 || true
+  fm_test_cleanup
 }
 fail() { printf 'not ok - %s\n' "$1" >&2; cleanup; exit 1; }
 trap cleanup EXIT
