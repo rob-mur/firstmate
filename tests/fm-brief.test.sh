@@ -1400,6 +1400,7 @@ test_ship_brief_puts_a_captain_page_on_the_board_for_its_task() {
         "ship brief did not put a captain page on the board"
       assert_grep "'$ROOT/bin/fm-board-page.sh' open <page-id> --title <title> --task ship-page" "$brief" \
         "ship brief did not open the page for its own task"
+      # shellcheck disable=SC2016 # Backticks are literal generated brief text.
       assert_grep 'as `page:<page-id>`, never by its file path' "$brief" \
         "ship brief did not name the page as page:<id>"
     fi

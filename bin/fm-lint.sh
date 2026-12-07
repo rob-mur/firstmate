@@ -428,7 +428,7 @@ fi
 
 # Private per-root payload mode used only by the bounded runner above: apply
 # the per-process address-space limit (a positive KiB count), then exec
-# /usr/bin/time for the per-root peak-RSS record when it is available, else the
+# the resolved time binary for the per-root peak-RSS record when one exists, else the
 # tool itself. A limit the host cannot apply exits 97 so the parent reports
 # limit-unavailable instead of running uncapped.
 if [ "${1:-}" = "--internal-root" ]; then
@@ -452,11 +452,11 @@ if [ "${1:-}" = "--internal-root" ]; then
       "$internal_memory_kib" >&2
     exit 97
   }
-  if [ -x /usr/bin/time ]; then
+  if [ -n "${FM_LINT_TIME_BIN:-}" ]; then
     if [ "$(uname)" = Darwin ]; then
-      exec /usr/bin/time -l -o "$internal_rss_file" "$@"
+      exec "$FM_LINT_TIME_BIN" -l -o "$internal_rss_file" "$@"
     fi
-    exec /usr/bin/time -f 'max_rss_kib=%M' -o "$internal_rss_file" "$@"
+    exec "$FM_LINT_TIME_BIN" -f 'max_rss_kib=%M' -o "$internal_rss_file" "$@"
   fi
   exec "$@"
 fi
@@ -1130,6 +1130,25 @@ if ! PERL_BIN=$(command -v perl); then
   printf 'fm-lint.sh: perl is required for bounded worker cleanup.\n' >&2
   exit 127
 fi
+# Timing and peak-RSS records need a time binary, not the shell keyword:
+# /usr/bin/time where it exists, else the first time on PATH (NixOS has no
+# /usr/bin/time). A candidate must accept the flags used below; with none, the
+# records honestly report "unavailable".
+fm_lint_find_time() {
+  local candidate
+  for candidate in /usr/bin/time "$(type -P time 2>/dev/null)"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if [ "$(uname)" = Darwin ]; then
+      "$candidate" -l -o /dev/null true >/dev/null 2>&1 || continue
+    else
+      "$candidate" -f '%M' -o /dev/null true >/dev/null 2>&1 || continue
+    fi
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+}
+TIME_BIN=$(fm_lint_find_time) || TIME_BIN=
 resolved=$("$SHELLCHECK_BIN" --version | awk '/^version:/ {print $2; exit}')
 printf 'fm-lint.sh: ShellCheck %s (pinned %s)\n' "$resolved" "$REQUIRED_SHELLCHECK" >&2
 if [ "$resolved" != "$REQUIRED_SHELLCHECK" ]; then
@@ -1374,7 +1393,7 @@ if [ -n "$TELEMETRY" ]; then
   TELEMETRY_CPU_START=$(fm_lint_aggregate_cpu)
 fi
 
-# /usr/bin/time writes its decimal separator in the caller's locale, and on
+# time(1) writes its decimal separator in the caller's locale, and on
 # macOS truncates a multibyte one such as the Arabic "٫" to its first byte,
 # so the summaries read bytes in the C locale and treat any non-digit run
 # between the digits as the decimal point.
@@ -1423,16 +1442,17 @@ fm_lint_run_worker() {  # <worker-index>
     FM_LINT_INTERNAL_PROGRESS="$PROGRESS"
     FM_LINT_SHELLCHECK="$SHELLCHECK_BIN"
     FM_LINT_PERL_BIN="$PERL_BIN"
+    FM_LINT_TIME_BIN="$TIME_BIN"
   )
-  if [ -n "$TELEMETRY" ] && [ -x /usr/bin/time ]; then
+  if [ -n "$TELEMETRY" ] && [ -n "$TIME_BIN" ]; then
     if [ "$(uname)" = Darwin ]; then
       exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -lp -o "$timing" \
+        "$TIME_BIN" -lp -o "$timing" \
         env "${worker_env[@]}" \
         "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
     else
       exec "$PERL_BIN" -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' \
-        /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" \
+        "$TIME_BIN" -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S\nmax_rss_kib=%M' -o "$timing" \
         env "${worker_env[@]}" \
         "${BASH:-bash}" "$SELF" --internal-worker "$manifest" "$OUTPUT_DIR" "$worker_index"
     fi
@@ -1577,7 +1597,7 @@ if [ -n "$TELEMETRY" ]; then
   content_cksum=$(cksum "$TMP_ROOT/content-cksums" | awk '{print $1 "-" $2}')
   git_head=$(git rev-parse HEAD 2>/dev/null || printf 'unavailable')
 
-  if [ -x /usr/bin/time ]; then
+  if [ -n "$TIME_BIN" ]; then
     timing_summary=$(fm_lint_timing_summary "$TMP_ROOT"/timing.*)
     read -r timing_user timing_system timing_worker_wall max_worker_rss worker_rss_sum max_worker_wall <<EOF
 $timing_summary
