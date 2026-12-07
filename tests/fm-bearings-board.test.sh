@@ -199,6 +199,7 @@ write_valid_payload() {  # <path>
         { "value": "yes", "label": "Adopt", "hint": "recommended" },
         { "value": "no", "label": "Keep current" }
       ],
+      "recommend_value": "yes",
       "allow_freeform": true,
       "links": [{ "url": "https://github.com/example/sample/pull/2", "label": "PR 2" }]
     },
@@ -414,8 +415,7 @@ test_build_injects_binds_then_arms() {
   assert_present "$board" "build reported success without a board"
 
   # Round-trip: apart from the reconcile choice the build adds to every
-  # decision card, the empty list of pages shown in place, the list of cards
-  # flagged as recommending none, the stamp of the
+  # decision card, the empty list of pages shown in place, the stamp of the
   # board code that built it, and the stamp of the data itself (which the
   # stamp file beside the board names too), the payload extracted from the
   # built page is the same JSON
@@ -426,7 +426,6 @@ test_build_injects_binds_then_arms() {
   jq -S '.captains_call = [.captains_call[]
       | .options = [.options[] | select(.value != "reconcile")]]
       | if .pages == [] then del(.pages) else . end
-      | del(.cards_flagged)
       | if (.board_code | type) == "string" and .board_code != "" then del(.board_code) else . end
       | if (.data_stamp | type) == "string" and .data_stamp != "" then del(.data_stamp) else . end' \
     "$home/extracted.json" > "$home/stripped.json"
@@ -851,7 +850,7 @@ add_page_card() {  # <data> <key> <page-id> <with-options-0-or-1>
   jq --arg k "$2" --arg p "$3" --argjson o "$4" '.captains_call += [{"key":$k,"type":"decision","repo":"aegis",
     "title":"MR 900 understanding page","question":"Will you answer the open questions on the page?",
     "options":(if $o == 1 then [{"value":"a","label":"Answer now"},{"value":"b","label":"Leave it"}] else [] end),
-    "links":[{"page":$p,"label":"MR 900 understanding page"}]}]' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+    "links":[{"page":$p,"label":"MR 900 understanding page"}]} + (if $o == 1 then {"recommend_value":"a"} else {} end)]' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
 }
 
 test_build_flags_a_card_whose_page_missed_its_workers_last_report() {
@@ -1476,7 +1475,7 @@ test_a_page_backed_decision_gets_only_the_plain_reconcile_choice() {
   data="$home/payload.json"
   board="$home/.lavish/bearings-board.html"
   write_valid_payload "$data"
-  jq '.captains_call[0].options = [] | .captains_call[0].allow_freeform = false
+  jq '.captains_call[0].options = [] | del(.captains_call[0].recommend_value) | .captains_call[0].allow_freeform = false
       | .captains_call[0].links = ((.captains_call[0].links // []) + [{"label":"Decision page","page":"decision-page"}])' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   run_board "$home" build "$data" >/dev/null || fail "a decision with no options and no free text was refused"
@@ -1554,7 +1553,7 @@ test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest() {
   write_valid_payload "$data"
   jq '.captains_call += [{"key":"fos-pr20-merge-status","type":"decision","repo":"fos",
     "title":"fos PR 20 merge status","about":"Merged upstream.",
-    "options":[{"value":"approve","label":"Approve"},{"value":"decline","label":"Decline"}]}]' \
+    "options":[{"value":"approve","label":"Approve"},{"value":"decline","label":"Decline"}],"recommend_value":"approve"}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   expect_flagged_build "$home" "$data" fos-pr20-merge-status question "a card with no question"
 
@@ -1562,7 +1561,7 @@ test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest() {
   write_valid_payload "$data"
   jq '.captains_call += [{"key":"runner-image-pr63-waive","type":"decision","repo":"runner",
     "title":"Runner image PR 63","question":"The image check is red on PR 63.",
-    "options":[{"value":"approve","label":"Approve"},{"value":"decline","label":"Decline"}],
+    "options":[{"value":"approve","label":"Approve"},{"value":"decline","label":"Decline"}],"recommend_value":"approve",
     "links":[{"url":"https://github.com/example/runner/pull/63","label":"PR 63"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   expect_flagged_build "$home" "$data" runner-image-pr63-waive question "a card whose prompt is not a question"
@@ -1576,7 +1575,7 @@ test_build_flags_a_card_with_no_explicit_decision_and_builds_the_rest() {
 
   # A real question with no options and no free-text answer: nothing answers it.
   write_valid_payload "$data"
-  jq '.captains_call[0].options = [] | .captains_call[0].allow_freeform = false' \
+  jq '.captains_call[0].options = [] | del(.captains_call[0].recommend_value) | .captains_call[0].allow_freeform = false' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   expect_flagged_build "$home" "$data" \
     sample-instruction-layer-refinement-review-decision-perishable-first-admission-choice options \
@@ -1631,7 +1630,7 @@ test_a_built_card_keeps_a_recorded_recommended_option() {
   data="$home/payload.json"
   # Holds as fm-captain-hold.sh records them: a reason that letters its options
   # and a recorded option label ending in "(recommended)". The marked card keeps
-  # its recommendation through the build; the unmarked one is still flagged.
+  # its recommendation through the build; the unmarked one is held back.
   # shellcheck disable=SC2016  # jq program text.
   snapshot='
     def hold($id; $reason; $opts):
@@ -1655,9 +1654,10 @@ test_a_built_card_keeps_a_recorded_recommended_option() {
   out=$(run_board "$home" build "$data" 2>&1) || fail "the build failed: $out"
   extract_payload "$home/.lavish/bearings-board.html" | jq -e '
     ([.captains_call[] | select(.key == "gpu") | .recommend_value] == ["a"])
-    and ([.cards_flagged[]?.key | select(. == "gpu" or . == "nor")] == ["nor"])
-  ' >/dev/null || fail "the built card lost its recorded (recommended) option or the unmarked card was not flagged: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{cards: [.captains_call[] | select(.key == "gpu" or .key == "nor") | {key, recommend_value}], flagged: .cards_flagged}')"
-  pass "a built card keeps a recorded (recommended) option and an unmarked card is still flagged"
+    and ([.captains_call[].key | select(. == "nor")] == [])
+    and ([.cards_to_fix[]? | select(.key == "nor") | .problem | startswith("no recommendation")] == [true])
+  ' >/dev/null || fail "the built card lost its recorded (recommended) option or the unmarked card was not held back: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{cards: [.captains_call[] | select(.key == "gpu" or .key == "nor") | {key, recommend_value}], fix: .cards_to_fix}')"
+  pass "a built card keeps a recorded (recommended) option and an unmarked card is held back"
 }
 
 test_the_check_names_a_second_mates_status_card_with_no_recommendation() {
@@ -1702,11 +1702,11 @@ test_the_check_names_a_second_mates_status_card_with_no_recommendation() {
   jq --argjson c "$cards" '.captains_call += $c' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   out=$(run_board "$home" build "$data" 2>&1) || fail "the build failed: $out"
   extract_payload "$home/.lavish/bearings-board.html" | jq -e --argjson c "$cards" '
-    ([.cards_flagged[]? | select(.key == "status.cd.cd-norec.k1")]
+    ([.cards_to_fix[]? | select(.key == "status.cd.cd-norec.k1")]
      | length == 1 and .[0].owner_home == "cd" and (.[0].problem | startswith("no recommendation")))
-    and ([$c[].key] as $mine | [.cards_flagged[]?.key | select(. != "status.cd.cd-norec.k1" and (. as $k | $mine | index($k)))] == [])
-    and ([.captains_call[].key | select(. == "status.cd.cd-norec.k1")] | length == 1)
-  ' >/dev/null || fail "the build did not flag the mate status card alone with its home: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{fix: .cards_to_fix, flagged: .cards_flagged}')"
+    and ([$c[].key] as $mine | [.cards_to_fix[]?.key | select(. != "status.cd.cd-norec.k1" and (. as $k | $mine | index($k)))] == [])
+    and ([.captains_call[].key | select(. == "status.cd.cd-norec.k1")] == [])
+  ' >/dev/null || fail "the build did not hold back the mate status card alone with its home: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{call: [.captains_call[].key], fix: .cards_to_fix}')"
   pass "the check names a second mate's status card with no recommendation and routes it to that mate, and passes one that recommends"
 }
 
@@ -1817,11 +1817,11 @@ test_build_marks_a_second_card_for_one_decision_as_a_duplicate() {
   write_valid_payload "$data"
   jq '.captains_call += [
     {"key":"cd-1099-design","type":"decision","repo":"cd","title":"Pick the design?",
-     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
      "links":[{"url":"https://example.org/cd-1099","label":"Design"}],
      "context":{"task":"cd/cd-1099-design"}},
     {"key":"status.cd.cd-1099-design.default","type":"decision","repo":"cd","title":"Pick the design?",
-     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "question":"Go with design A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
      "links":[{"url":"https://example.org/cd-1099","label":"Design"}],"from_status":true,
      "context":{"task":"cd-1099-design"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   jq -n --arg at "$(date -u +%FT%TZ)" '{as_of: $at, cards: [
@@ -1863,19 +1863,19 @@ test_build_folds_a_held_tasks_own_hold_echo_into_its_card() {
   for t in cd-1127-token-secret cd-1067-commit-scan-captain cd-1125-schedule-off-captain; do
     jq --arg t "$t" '.captains_call += [
       {"key":$t,"type":"decision","repo":"cd","title":"Pick for \($t)?",
-       "question":"Go with A for \($t)?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+       "question":"Go with A for \($t)?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
        "links":[{"url":"https://example.org/\($t)","label":"Context"}],
        "context":{"task":"cd/\($t)"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   done
   jq '.captains_call += [
     {"key":"status.cd.cd-1125-schedule-off-captain.captain-hold-cd-1125-schedule-off-captain-1","type":"decision",
      "repo":"cd","title":"Pick for cd-1125-schedule-off-captain?","question":"Go with A?",
-     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
      "links":[{"url":"https://example.org/cd-1125","label":"Context"}],"from_status":true,
      "context":{"task":"cd-1125-schedule-off-captain"}},
     {"key":"status.cd.cd-1127-token-secret.default","type":"decision","repo":"cd",
      "title":"Pick for cd-1127-token-secret?","question":"Go with A?",
-     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
      "links":[{"url":"https://example.org/cd-1127","label":"Context"}],"from_status":true,
      "context":{"task":"cd-1127-token-secret"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   run_board "$home" build "$data" >/dev/null 2>&1 || fail "a build with held-task hold echoes failed"
@@ -1908,7 +1908,7 @@ test_build_keeps_a_bearings_verdict_on_a_held_card_as_its_fault_row() {
   write_valid_payload "$data"
   jq '.captains_call += [
     {"key":"runner-lower-view-design","type":"decision","repo":"runner-image","title":"Pick the lower view?",
-     "question":"Go with view A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],
+     "question":"Go with view A?","options":[{"value":"a","label":"A"},{"value":"b","label":"B"}],"recommend_value":"a",
      "links":[{"url":"https://example.org/runner-121","label":"Issue"}],
      "context":{"task":"runner-image/runner-lower-view-design"}}]' "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   jq -n --arg at "$(date -u +%FT%TZ)" --arg k "$k" '{as_of: $at, cards: [
@@ -1971,13 +1971,13 @@ test_build_accepts_explicit_decisions_and_in_person_actions() {
   jq '.captains_call += [
     {"key":"ship-it","type":"decision","repo":"sample","title":"Ship it",
      "question":"Ship the release today?",
-     "options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}],
+     "options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}],"recommend_value":"yes",
      "links":[{"url":"https://github.com/example/sample/releases","label":"Releases"}]},
     {"key":"cd-872-874-dismiss","type":"decision","repo":"cd","title":"Dismiss stale reviews",
      "question":"Dismiss review 623 on MR 872 and review 624 on MR 874.",
      "options":[{"value":"done","label":"Done"},
                 {"value":"not-done","label":"Not done (say why)","hint":"Say why in the answer box"}],
-     "allow_freeform":true,"pr_url":"https://gitlab.com/example/cd/-/merge_requests/872"},
+     "recommend_value":"done","allow_freeform":true,"pr_url":"https://gitlab.com/example/cd/-/merge_requests/872"},
     {"key":"pick-a-name","type":"decision","repo":"sample","title":"Public name",
      "question":"Which public name should the tool ship under?","options":[],"allow_freeform":true,
      "free_text":true,"no_link":true}]' \
@@ -2364,7 +2364,7 @@ test_build_flags_a_card_listing_a_link_twice() {
      "links":[{"url":"https://example.org/runbook","label":"Runbook"},
               {"url":"https://example.org/runbook","label":"Runbook (2)"}]},
     {"key":"pr-url-echoed","type":"decision","repo":"cd","title":"Ship it?",
-     "question":"Ship the image today?","options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}],
+     "question":"Ship the image today?","options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}],"recommend_value":"yes",
      "pr_url":"https://gitlab.com/example/cd/-/merge_requests/950",
      "links":[{"url":"https://gitlab.com/example/cd/-/merge_requests/950","label":"MR 950"},
               {"url":"https://gitlab.com/example/cd/-/merge_requests/951","label":"MR 951"}]}]' \
@@ -2394,7 +2394,7 @@ test_build_keeps_a_card_linking_an_issue_and_one_of_its_comments() {
   write_valid_payload "$data"
   jq '.captains_call += [
     {"key":"issue-and-comment","type":"decision","repo":"pdm","title":"Range manifest?",
-     "question":"Adopt the range manifest?","options":[{"value":"adopt","label":"Adopt"},{"value":"wait","label":"Wait"}],
+     "question":"Adopt the range manifest?","options":[{"value":"adopt","label":"Adopt"},{"value":"wait","label":"Wait"}],"recommend_value":"adopt",
      "links":[{"url":"https://github.com/example/pdm/issues/179","label":"Issue 179"},
               {"url":"https://github.com/example/pdm/issues/179#issuecomment-38124","label":"Comment on 179"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
@@ -2424,20 +2424,20 @@ test_build_flags_a_card_naming_a_merged_or_closed_mr() {
   printf '{"state":"opened"}\n' > "$home/forge/gitlab-gitlab.com_example_helm-charts-774"
   jq '.captains_call += [
     {"key":"review-772","type":"decision","repo":"helm-charts","title":"Review !772?",
-     "question":"Review helm-charts !772?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],
+     "question":"Review helm-charts !772?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],"recommend_value":"ok",
      "links":[{"url":"https://gitlab.com/example/helm-charts/-/merge_requests/772#note_9","label":"MR 772"}]},
     {"key":"review-773","type":"decision","repo":"helm-charts","title":"Review !773?",
-     "question":"Review helm-charts !773?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],
+     "question":"Review helm-charts !773?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],"recommend_value":"ok",
      "pr_url":"https://gitlab.com/example/helm-charts/-/merge_requests/774",
      "links":[{"url":"https://gitlab.com/example/helm-charts/-/merge_requests/773","label":"MR 773"}]},
     {"key":"review-774","type":"decision","repo":"helm-charts","title":"Review !774?",
-     "question":"Review helm-charts !774?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],
+     "question":"Review helm-charts !774?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],"recommend_value":"ok",
      "pr_url":"https://gitlab.com/example/helm-charts/-/merge_requests/774"},
     {"key":"review-775","type":"decision","repo":"helm-charts","title":"Review !775?",
-     "question":"Review helm-charts !775?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],
+     "question":"Review helm-charts !775?","options":[{"value":"ok","label":"Approve"},{"value":"no","label":"Reject"}],"recommend_value":"ok",
      "pr_url":"https://gitlab.com/example/helm-charts/-/merge_requests/775"},
     {"key":"next-round","type":"decision","repo":"helm-charts","title":"Which bound next?",
-     "question":"Measure with the tighter bound?","options":[{"value":"ok","label":"Yes"},{"value":"no","label":"No"}],
+     "question":"Measure with the tighter bound?","options":[{"value":"ok","label":"Yes"},{"value":"no","label":"No"}],"recommend_value":"ok",
      "pr_url":"https://gitlab.com/example/helm-charts/-/merge_requests/772",
      "links":[{"url":"https://example.org/measurements","label":"Measurements"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
@@ -2478,10 +2478,10 @@ test_build_shows_a_post_merge_call_linking_its_merged_mr() {
      "question":"Roll the nightly store-collector window out to the runners cluster, restarting the store daemon at a quiet hour after 22:00 UTC tonight?",
      "about":"Merged PR 86 runs clean-up 01:00-05:00 UTC; the rollout is a hand-applied cluster step.",
      "options":[{"value":"yes-tonight","label":"Yes, roll it out after 22:00 UTC tonight (recommended)"},
-                {"value":"no","label":"Not now, keep it merged but unapplied"}],
+                {"value":"no","label":"Not now, keep it merged but unapplied"}],"recommend_value":"yes-tonight",
      "links":[{"url":"https://gitlab.com/example/runner-image/-/merge_requests/86","label":"merged PR"}]},
     {"key":"merge-87","type":"decision","repo":"runner-image","title":"Runner image follow-up",
-     "question":"Merge runner-image !87 now?","options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],
+     "question":"Merge runner-image !87 now?","options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],"recommend_value":"go",
      "links":[{"url":"https://gitlab.com/example/runner-image/-/merge_requests/87","label":"MR 87"}]},
     {"key":"reviewed-86","type":"decision","repo":"runner-image","title":"Have you reviewed runner-image !86?",
      "options":[{"value":"done","label":"Reviewed"},{"value":"not-done","label":"Not yet"}],
@@ -2519,11 +2519,11 @@ test_build_shows_a_follow_up_call_about_review_comments_on_a_merged_mr() {
      "question":"Should your 12 MR 855 review comments go into a follow-up MR?",
      "about":"MR 855 merged on 6 Nov before the comments were addressed.",
      "options":[{"value":"follow-up","label":"Yes, open a follow-up MR for them (recommended)"},
-                {"value":"drop","label":"No, drop them"}],
+                {"value":"drop","label":"No, drop them"}],"recommend_value":"follow-up",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/855","label":"MR 855 (merged)"}]},
     {"key":"review-856","type":"decision","repo":"aegis","title":"Aegis follow-up",
      "question":"Can you review aegis !856 before Friday?",
-     "options":[{"value":"yes","label":"Yes"},{"value":"later","label":"Later"}],
+     "options":[{"value":"yes","label":"Yes"},{"value":"later","label":"Later"}],"recommend_value":"yes",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/856","label":"MR 856"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   set +e; out=$(FM_BEARINGS_BOARD_PR_TIMEOUT=5 run_board "$home" build "$data" 2>&1); rc=$?; set -e
@@ -2556,24 +2556,24 @@ test_build_shows_a_follow_up_call_that_frames_its_mr_as_merged() {
      "title":"Aegis MR 855: act on the captain'"'"'s 12 unhandled review-page comments",
      "question":"Should your 12 MR 855 review comments go into a follow-up MR? MR 855 merged on 6 Nov before a worker applied them.",
      "decide":"Should your 12 MR 855 review comments go into a follow-up MR?",
-     "options":[{"value":"a","label":"yes, raise a follow-up MR with them"},{"value":"b","label":"drop them"}],
+     "options":[{"value":"a","label":"yes, raise a follow-up MR with them"},{"value":"b","label":"drop them"}],"recommend_value":"a",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/855","label":"MR 855 (merged, holds your 12 comments)"}]},
     {"key":"aegis-855-review-notes","type":"decision","repo":"aegis",
      "title":"Aegis MR 855: notes from your review",
      "question":"Should the notes from your review of MR 855 go into a follow-up MR?",
-     "options":[{"value":"a","label":"yes, raise a follow-up MR with them"},{"value":"b","label":"drop them"}],
+     "options":[{"value":"a","label":"yes, raise a follow-up MR with them"},{"value":"b","label":"drop them"}],"recommend_value":"a",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/855","label":"MR 855"}]},
     {"key":"aegis-855-review-fixes","type":"decision","repo":"aegis",
      "title":"Aegis MR 855: fixes from your review",
      "question":"Should the fixes from your MR 855 review land this week?",
-     "options":[{"value":"a","label":"yes, this week"},{"value":"b","label":"next week"}],
+     "options":[{"value":"a","label":"yes, this week"},{"value":"b","label":"next week"}],"recommend_value":"a",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/855","label":"MR 855 (merged)"}]},
     {"key":"review-856","type":"decision","repo":"aegis","title":"Aegis MR 856",
      "question":"Can you review aegis !856 before Friday?",
-     "options":[{"value":"yes","label":"Yes"},{"value":"later","label":"Later"}],
+     "options":[{"value":"yes","label":"Yes"},{"value":"later","label":"Later"}],"recommend_value":"yes",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/856","label":"MR 856"}]},
     {"key":"merge-856","type":"decision","repo":"aegis","title":"Aegis follow-up",
-     "question":"Merge aegis !856 now?","options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],
+     "question":"Merge aegis !856 now?","options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],"recommend_value":"go",
      "links":[{"url":"https://gitlab.com/example/aegis/-/merge_requests/856","label":"MR 856 (merged)"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   set +e; out=$(FM_BEARINGS_BOARD_PR_TIMEOUT=5 run_board "$home" build "$data" 2>&1); rc=$?; set -e
@@ -2610,12 +2610,12 @@ SH
   jq '.captains_call += [
     {"key":"cd-merge-refusals","type":"decision","repo":"cd","title":"cd pipeline gap: refusals behind main",
      "question":"Should the merge refusals for branches behind main be reported as a cd pipeline gap?",
-     "options":[{"value":"yes","label":"Yes, report it"},{"value":"no","label":"No"}],
+     "options":[{"value":"yes","label":"Yes, report it"},{"value":"no","label":"No"}],"recommend_value":"yes",
      "links":[{"url":"https://github.com/o/r/pull/1","label":"PR 1 (merged)"},
               {"url":"https://github.com/o/r/pull/2","label":"PR 2 (merged)"}]},
     {"key":"merge-pr-1","type":"decision","repo":"cd","title":"Merge PR 1",
      "question":"Merge https://github.com/o/r/pull/1?",
-     "options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],
+     "options":[{"value":"go","label":"Go"},{"value":"wait","label":"Wait"}],"recommend_value":"go",
      "links":[{"url":"https://github.com/o/r/pull/1","label":"PR 1"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   set +e; out=$(FM_BEARINGS_BOARD_PR_TIMEOUT=5 run_board "$home" build "$data" 2>&1); rc=$?; set -e
@@ -2789,10 +2789,10 @@ test_a_linked_page_token_leaves_the_card_text() {
   jq '.captains_call += [
     {"key":"mr821","type":"decision","repo":"aegis","title":"Which held !821 review comments do you want me to post?",
      "about":"Read page:understand-mr821 first, and answer its 8 why-questions in place if you want them checked.",
-     "options":[{"value":"a","label":"Post all"},{"value":"b","label":"Post none"}]},
+     "options":[{"value":"a","label":"Post all"},{"value":"b","label":"Post none"}],"recommend_value":"a"},
     {"key":"mr821-two","type":"decision","repo":"aegis","title":"Post the !821 comments?",
      "about":"Read page:understand-mr821 and page:mr821-diff first.",
-     "options":[{"value":"a","label":"Post all"},{"value":"b","label":"Post none"}]}]' \
+     "options":[{"value":"a","label":"Post all"},{"value":"b","label":"Post none"}],"recommend_value":"a"}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   out=$(run_board "$home" build "$data" 2>&1) || fail "the cards about live pages were refused: $out"
   extract_payload "$home/.lavish/bearings-board.html" | jq -e '
@@ -2833,16 +2833,16 @@ test_a_page_its_task_status_names_links_the_hold_card() {
   jq '.captains_call += [
     {"key":"aegis-821-review","type":"decision","repo":"aegis","title":"Which held !821 review comments do you want me to post?",
      "about":"n2 is correct and n3 partly correct; n4 to n11 are open on the understand page. Recommended: post #3, #4 and #6 to #14 and drop #1, #2 and #5.",
-     "options":[{"value":"a","label":"Post the recommended set"},{"value":"b","label":"Post none"}]},
+     "options":[{"value":"a","label":"Post the recommended set"},{"value":"b","label":"Post none"}],"recommend_value":"a"},
     {"key":"board-keeper","type":"decision","repo":"firstmate","title":"Keep the board tidy?",
      "about":"The board was rebuilt.",
-     "options":[{"value":"a","label":"Yes"},{"value":"b","label":"No"}]},
+     "options":[{"value":"a","label":"Yes"},{"value":"b","label":"No"}],"recommend_value":"a"},
     {"key":"aegis-900-review","type":"decision","repo":"aegis","title":"Which held !900 review comments do you want me to post?",
      "about":"They are open on the understand page.",
-     "options":[{"value":"a","label":"All"},{"value":"b","label":"None"}]},
+     "options":[{"value":"a","label":"All"},{"value":"b","label":"None"}],"recommend_value":"a"},
     {"key":"aegis-821-other","type":"decision","repo":"aegis","title":"Rebase !821 now?",
      "about":"The branch is behind main; its comments are on the understand page.",
-     "options":[{"value":"a","label":"Yes"},{"value":"b","label":"No"}]}]' \
+     "options":[{"value":"a","label":"Yes"},{"value":"b","label":"No"}],"recommend_value":"a"}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   out=$(run_board "$home" build "$data" 2>&1) || fail "the build was refused: $out"
   payload=$(extract_payload "$home/.lavish/bearings-board.html")
@@ -2871,10 +2871,10 @@ test_a_page_about_a_task_links_its_card_and_context_in_place() {
   jq '.captains_call += [
     {"key":"cd-grill","type":"decision","repo":"cd","title":"Grill outcome",
      "question":"Keep both grill rounds?",
-     "options":[{"value":"keep","label":"Keep both"},{"value":"drop","label":"Drop the second"}]},
+     "options":[{"value":"keep","label":"Keep both"},{"value":"drop","label":"Drop the second"}],"recommend_value":"keep"},
     {"key":"cd-follow-up","type":"decision","repo":"cd","title":"Grill follow-up",
      "question":"Act on the findings on cd-697-698-grill now?",
-     "options":[{"value":"now","label":"Now"},{"value":"later","label":"Later"}]}]
+     "options":[{"value":"now","label":"Now"},{"value":"later","label":"Later"}],"recommend_value":"now"}]
     | .waiting = [{"key":"cd-wait","repo":"cd","title":"Grill wait","reason":"After the grill",
                    "context":{"task":"cd-grill","reason":"After the grill"}}]
     | .charted += [{"id":"cd-next","repo":"cd","title":"Next","reason":"","dispatchable":true,
@@ -2913,7 +2913,7 @@ test_an_html_review_page_reaches_the_board_as_a_page_not_a_file() {
                    "context":{"task":"app-5648","report":$f}}]
     | .captains_call += [{"key":"notes-card","type":"decision","repo":"app","title":"Notes",
        "question":"Keep these notes?",
-       "options":[{"value":"a","label":"Keep"},{"value":"b","label":"Drop"}],
+       "options":[{"value":"a","label":"Keep"},{"value":"b","label":"Drop"}],"recommend_value":"a",
        "links":[{"path":"/home/rob/repos/firstmate/data/app-5648/notes.md","label":"notes.md"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   out=$(run_board "$home" build "$data" 2>&1) || fail "the build with a review page was refused: $out"
@@ -2926,7 +2926,7 @@ test_an_html_review_page_reaches_the_board_as_a_page_not_a_file() {
   write_valid_payload "$data"
   jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
        "question":"Will you review MR 944 on its review page?",
-       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],"recommend_value":"a",
        "links":[{"path":"/home/rob/scratch/mr944/review.html","label":"review.html"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   expect_flagged_build "$home" "$data" mr944-review "" "a card linking an HTML page by its file" \
@@ -2934,7 +2934,7 @@ test_an_html_review_page_reaches_the_board_as_a_page_not_a_file() {
   write_valid_payload "$data"
   jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
        "question":"Will you review MR 944 on its review page?",
-       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],"recommend_value":"a",
        "links":[{"url":"https://dev-1.tailf848b0.ts.net/.lavish/pages/mr-review-mr944/page.html","label":"review"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   expect_flagged_build "$home" "$data" mr944-review "" "a card linking an HTML page by its https url" \
@@ -2942,7 +2942,7 @@ test_an_html_review_page_reaches_the_board_as_a_page_not_a_file() {
   write_valid_payload "$data"
   jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
        "question":"Will you review MR 944 on its review page?",
-       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],"recommend_value":"a",
        "links":[{"url":"file:///home/rob/repos/firstmate/.lavish/pages/mr-review-mr944/page.html","label":"review"}]}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
@@ -2969,11 +2969,11 @@ test_a_card_that_names_a_page_title_links_that_page() {
   jq '.captains_call += [
     {"key":"status.aegis-887-review.mr887-comments","type":"decision","repo":"aegis","title":"aegis-887-review: Which held comments should go on MR 887?",
      "about":"Verdict: request changes, small. Report: /home/rob/repos/firstmate/data/aegis-887-review/report.md Architecture page: board tab '"'"'Architecture: MR 887 net-only claims'"'"'.",
-     "options":[{"value":"option-a","label":"Post 1, 2, 3, 4, 5 with request changes"},{"value":"option-d","label":"Post none"}],
+     "options":[{"value":"option-a","label":"Post 1, 2, 3, 4, 5 with request changes"},{"value":"option-d","label":"Post none"}],"recommend_value":"option-a",
      "context":{"task":"aegis-887-review"}},
     {"key":"other-arch","type":"decision","repo":"aegis","title":"Architecture review",
      "question":"Approve the architecture?",
-     "options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}]}]' \
+     "options":[{"value":"yes","label":"Yes"},{"value":"no","label":"No"}],"recommend_value":"yes"}]' \
     "$data" > "$data.tmp" && mv "$data.tmp" "$data"
   out=$(run_board "$home" build "$data" 2>&1) || fail "the card naming a page title was refused: $out"
   extract_payload "$home/.lavish/bearings-board.html" | jq -e '

@@ -86,9 +86,9 @@
 # board-keeper is routed.
 # Each rebuilt board also sends every card fault build merged from the bearings
 # Broken verdicts (bin/fm-bearings-board.sh, BROKEN VERDICTS FROM BEARINGS), and
-# every card build itself held back into `cards_to_fix` or listed in
-# `cards_flagged` for having no recommendation, by its `owner_home` (same
-# header, EVERY CARD STATES ITS DECISION and CARDS WITH NO RECOMMENDATION),
+# every card build itself held back into `cards_to_fix`, by its `owner_home`
+# (same header, EVERY CARD STATES ITS DECISION and CARDS WITH NO
+# RECOMMENDATION),
 # whose owning home is not main to that home, the same bounded way through this
 # home's bin/fm-send.sh, once per card key and version: a send that succeeds is
 # recorded as a `<key>\t<version>` line in state/.board-refresh.broken-sent
@@ -259,14 +259,14 @@ Left: ${left:-none}"
 
 # After a rebuild, send each card fault owned by a home other than main to that
 # home, once per card key and version (see header): a bearings Broken verdict
-# by its `home`, and a card the build held back (`cards_to_fix`) or flagged
-# (`cards_flagged`) by its `owner_home`.
+# by its `home`, and a card the build held back (`cards_to_fix`) by its
+# `owner_home`.
 notify_broken_owners() {  # <built board data file>
   local rows kind home key version problem sent=0 msg
   [ -f "$1" ] || return 0
-  rows=$(built_board_data "$1" | jq -r '(.cards_to_fix[]?, (.cards_flagged[]? | . + {flagged: true}))
+  rows=$(built_board_data "$1" | jq -r '.cards_to_fix[]?
       | ( if (.home | type) == "string" then {kind: "broken", home}
-          elif (.owner_home | type) == "string" then {kind: (if .flagged == true then "flagged" else "held" end), home: .owner_home}
+          elif (.owner_home | type) == "string" then {kind: "held", home: .owner_home}
           else empty end ) as $o
       | select($o.home != "main" and (.version | type) == "string")
       | [$o.kind, $o.home, .key, .version, .problem] | map(gsub("[[:cntrl:]]"; " ")) | join("\t")' 2>/dev/null) \
@@ -279,10 +279,6 @@ notify_broken_owners() {  # <built board data file>
 Card: $key (version $version)
 Fault: $problem
 Fix the card and re-post it as a clean keyed decision; the next board build shows it once it passes." ;;
-      flagged) msg="The board build flagged a decision card this home owns; it is still on Captain's Call but needs a fix.
-Card: $key (version $version)
-Fault: $problem
-Re-post it as a keyed decision with the recommended option marked; the board stops flagging it once it passes." ;;
       *) msg="The bearings board filed a decision card this home owns as Broken, so it is not reaching the captain as it stands.
 Card: $key (version $version)
 Fault: $problem
