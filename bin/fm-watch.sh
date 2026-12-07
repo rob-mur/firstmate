@@ -5889,6 +5889,24 @@ EOF
         wake "$reason"
       fi
     fi
+    # Opt-in bot pull request watch (config/bot-pr-watch; bin/fm-bot-pr-watch.sh
+    # owns the slow cadence, the forge reads, and the events, and records its
+    # wake before printing it, so the watcher only rings).
+    if [ -e "$CONFIG/bot-pr-watch" ]; then
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        run_check_capture "$SCRIPT_DIR/fm-bot-pr-watch.sh" poll || exit 1
+      bot_pr_out=$FM_CHECK_RESULT
+      if [ -n "$FM_CHECK_CUT" ]; then
+        triage_log "bot-pr: fm-bot-pr-watch.sh $FM_CHECK_CUT"
+        bot_pr_out=${bot_pr_out%"$FM_CHECK_CUT"}
+        bot_pr_out=${bot_pr_out%$'\n'}
+      fi
+      if [ -n "$bot_pr_out" ]; then
+        reason="check: bot-pr: $(printf '%s' "$bot_pr_out" | paste -sd ';' - | sed 's/;/; /g')"
+        touch "$STATE/.last-check"
+        wake "$reason"
+      fi
+    fi
     # Declared waits whose CI run has finished (bin/fm-paused-run-check.sh
     # owns the scan): each wakes its window's supervisor once on the stale
     # path, then is recorded, and its throttle takes the run scope so the

@@ -15,6 +15,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
+| Renovate or other bot pull requests on repositories a home owns | [Bot pull request watch](#bot-pull-request-watch-configbot-pr-watch) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
@@ -1019,6 +1020,27 @@ The monitor only notifies; worker briefs and waiting rules are unchanged by the 
 With the file absent, nothing is armed and an already armed check prints nothing.
 Creating the flag takes effect at the next session start, or immediately after `bin/fm-pr-health.sh arm`.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Bot pull request watch (config/bot-pr-watch)
+
+The optional local, gitignored `config/bot-pr-watch` file opts this home into a slow watch of the bot pull requests, such as Renovate's, on the repositories it names.
+It exists so a home that owns a repository's dependency updates hears about them without a person or a standing duty checking the forge.
+Each line names a forge and a repository as `<provider> <host>/<path> [branch-prefix]`, where the provider is `github`, `gitlab`, or `forgejo` and the branch prefix defaults to `renovate/`.
+Optional `poll-minutes=<n>` (default 60) and `unhandled-hours=<n>` (default 24) lines set the cadence and the unhandled limit.
+[`bin/fm-bot-pr-watch.sh`](../bin/fm-bot-pr-watch.sh) owns the exact format, the forge reads, and the state it keeps under `state/bot-pr-watch/`.
+
+The watcher's check sweep runs the watch on every pass, including while the home is busy, and the watch reads the forge only once per cadence interval.
+It wakes the home with one `check: bot-pr:` notification naming each open bot pull request that is new, whose head commit moved, or that has stayed unhandled for the limit.
+Each pull request wakes once when it is new, once per head change, and once per unhandled spell.
+A pull request is handled while a queued, in-flight, or held backlog item links its exact URL, as `bin/fm-tasks-axi.sh` records with `--pr <url>`, or while any hold reason names that exact URL.
+A done item does not handle it, so a reopened or updated pull request after its item closed counts as unhandled again.
+To mark a bot pull request handled, file or update the work item that takes it with the pull request link, or hold an item whose reason names the URL.
+An unreadable repository, an unreadable backlog, or an unusable config line wakes once when it starts, and a failed read keeps the previous observations.
+Pull request titles are not printed, because their text comes from outside the home.
+The watch only notifies; it never comments on, merges, or changes a pull request, and it grants no authority over the repositories it reads.
+With the file absent, the watch reads, writes, and prints nothing.
+Changes take effect at the next check sweep.
+The file is a home-local preference and is not inherited by secondmate homes.
 
 ## Answer words (config/hold-answer-words)
 
