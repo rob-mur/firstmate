@@ -349,6 +349,25 @@ fm_test_reap_procevent_homes() {
   rm -f "$FM_TEST_PROCEVENT_REGISTRY"
 }
 
+# fm_test_sweep_root_runners <root>: sweep every fixture home under <root> that
+# still records a runner, so a suite that never called
+# fm_test_track_procevent_home cannot leave one behind. A runner's command line
+# does not name its fixture root, so the root-process reap below misses it; only
+# its home's sweep stops it. The state directory's parent is taken as the home,
+# and the sweep uses this shell's claim root, the one the runner claimed under.
+fm_test_sweep_root_runners() {  # <root>
+  local root=${1%/} runner reg state seen=$'\n'
+  [ -n "$root" ] && [ "$root" != / ] && [ -d "$root" ] || return 0
+  while IFS= read -r runner; do
+    reg=${runner%/*}
+    state=${reg%/*}
+    case "$seen" in *$'\n'"$state"$'\n'*) continue ;; esac
+    seen+="$state"$'\n'
+    FM_HOME="${state%/*}" FM_STATE_OVERRIDE="$state" \
+      "$ROOT/bin/fm-procevent.sh" sweep-home >/dev/null 2>&1 || true
+  done < <(find "$root" -maxdepth 8 -path '*/procevent/*.runner' 2>/dev/null)
+}
+
 # --- armed watcher reaping ----------------------------------------------------
 #
 # A real bin/fm-watch.sh a suite arms for a temporary home is a long-lived
@@ -474,6 +493,7 @@ fm_test_cleanup() {
   if [ -f "$FM_TEST_CLEANUP_REGISTRY" ]; then
     while IFS= read -r d; do
       [ -n "$d" ] || continue
+      fm_test_sweep_root_runners "$d"
       fm_test_reap_root_processes "$d"
       fm_test_remove_tree "$d"
     done < "$FM_TEST_CLEANUP_REGISTRY"
@@ -503,6 +523,89 @@ trap 'fm_test_cleanup; exit 131' QUIT
 
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT
+
+# --- Lavish isolation ---------------------------------------------------------
+#
+# A fixture that does not stub lavish-axi would otherwise reach the host's real
+# one, and through it the live board server on the shared port 4387 and the
+# captain's own Lavish state: a leaked runner's `lavish-axi poll` once kept
+# starting `lavish-axi server --port 4387` on the host. So under this library
+# the real lavish-axi is off PATH, exactly as on CI where it is not installed,
+# and LAVISH_AXI_STATE_DIR names a suite-private directory. A fixture's own
+# stub still wins, because it sits in a fakebin the fixture puts on PATH.
+#
+# Each PATH directory that holds a lavish-axi outside this suite's temp area is
+# replaced by a symlink farm of the same directory without it. A nested suite
+# that sources this library again finds nothing left to hide. A live guard that
+# needs the real tool calls fm_test_real_lavish, which hands back its path and
+# a private test port, never 4387.
+FM_TEST_LAVISH_REAL=${FM_TEST_LAVISH_REAL-$(command -v lavish-axi 2>/dev/null || true)}
+case "$FM_TEST_LAVISH_REAL" in "$FM_TEST_TMPDIR"/*) FM_TEST_LAVISH_REAL='' ;; esac
+export FM_TEST_LAVISH_REAL
+
+fm_test_hide_real_lavish() {
+  local dir farm new_path='' hidden=0
+  local -a dirs
+  IFS=: read -ra dirs <<< "$PATH"
+  for dir in "${dirs[@]}"; do
+    if [ -n "$dir" ] && [ -x "$dir/lavish-axi" ] && [ ! -d "$dir/lavish-axi" ]; then
+      case "$dir/" in
+        "$FM_TEST_TMPDIR"/*) ;;
+        *)
+          farm=$(fm_test_tmproot fm-path-sans-lavish) || return 1
+          # One ln for the whole directory; a name it cannot link is skipped.
+          ln -s "$dir"/* "$farm"/ 2>/dev/null || true
+          rm -f "$farm/lavish-axi"
+          dir=$farm
+          hidden=1
+          ;;
+      esac
+    fi
+    new_path=${new_path:+$new_path:}$dir
+  done
+  [ "$hidden" -eq 0 ] || export PATH="$new_path"
+}
+fm_test_hide_real_lavish || return 1
+
+case "${LAVISH_AXI_STATE_DIR:-}/" in
+  "$FM_TEST_TMPDIR"/?*) ;;
+  *)
+    LAVISH_AXI_STATE_DIR=$(fm_test_tmproot fm-lavish-state) || return 1
+    export LAVISH_AXI_STATE_DIR
+    ;;
+esac
+
+# fm_test_real_lavish: for a live guard that drives the host's real lavish-axi.
+# Puts the real binary back on PATH, alone in a directory of its own, and
+# exports LAVISH_AXI_PORT (a free private port, never the shared 4387),
+# LAVISH_AXI_HOST, LAVISH_AXI_NO_OPEN and a fresh private LAVISH_AXI_STATE_DIR,
+# so the guard's server is its own. The real binary's path is left in
+# FM_TEST_LAVISH_BIN; the caller stops its server on exit with
+# `lavish-axi stop`. Returns 1 when lavish-axi is not installed or no free port
+# is found. Call it in the main shell, not a command substitution, so the
+# exports reach the caller.
+fm_test_real_lavish() {
+  local p dir
+  FM_TEST_LAVISH_BIN=''
+  [ -n "$FM_TEST_LAVISH_REAL" ] && [ -x "$FM_TEST_LAVISH_REAL" ] || return 1
+  dir=$(fm_test_tmproot fm-lavish-real-bin) || return 1
+  ln -s "$FM_TEST_LAVISH_REAL" "$dir/lavish-axi" || return 1
+  for _ in $(seq 1 50); do
+    p=$((4600 + RANDOM % 400))
+    [ "$p" != 4387 ] || continue
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+      LAVISH_AXI_PORT=$p
+      LAVISH_AXI_STATE_DIR=$(fm_test_tmproot fm-lavish-real-state) || return 1
+      LAVISH_AXI_HOST=127.0.0.1
+      LAVISH_AXI_NO_OPEN=1
+      export LAVISH_AXI_PORT LAVISH_AXI_STATE_DIR LAVISH_AXI_HOST LAVISH_AXI_NO_OPEN
+      export PATH="$dir:$PATH"
+      FM_TEST_LAVISH_BIN=$FM_TEST_LAVISH_REAL
+      return 0
+    fi
+  done
+  return 1
+}
 
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
 # prior run that was killed hard enough to skip the traps above (e.g. a
@@ -631,7 +734,13 @@ fm_live_gate() {
   fi
 
   for tool in "$@"; do
-    command -v "$tool" >/dev/null 2>&1 && continue
+    # The real lavish-axi is off PATH under this library; a guard reaches it
+    # through fm_test_real_lavish.
+    if [ "$tool" = lavish-axi ]; then
+      [ -z "$FM_TEST_LAVISH_REAL" ] || continue
+    else
+      command -v "$tool" >/dev/null 2>&1 && continue
+    fi
     if [ "$requested" -eq 1 ]; then
       printf 'not ok - %s was requested but %s is not installed\n' "$primary" "$tool" >&2
       exit 1

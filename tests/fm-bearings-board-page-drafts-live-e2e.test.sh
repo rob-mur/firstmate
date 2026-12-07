@@ -47,7 +47,8 @@ pass() { printf 'ok - %s\n' "$1"; }
 
 # A private Lavish server: a free port other than the shared 4387, a state
 # directory of its own, and never a browser tab on the host.
-LAVISH_REAL=$(command -v lavish-axi)
+# tests/lib.sh keeps the real lavish-axi off PATH; it records where it was.
+LAVISH_REAL=$FM_TEST_LAVISH_REAL
 lavish_port=''
 for _ in $(seq 1 50); do
   p=$((4600 + RANDOM % 400))

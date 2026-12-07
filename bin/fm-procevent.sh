@@ -2105,7 +2105,9 @@ confirm_launched_runners() {  # <source-id><TAB><registration-identity><TAB><lau
     pending=("${remaining[@]+"${remaining[@]}"}")
     [ "${#pending[@]}" -gt 0 ] || break
     [ "$SECONDS" -lt "$deadline" ] || break
-    sleep 0.05
+    # Each round forks several readers per pending runner, and nothing waits on
+    # this confirmation but the watcher's own cycle, so poll at 5 Hz.
+    sleep 0.2
   done
   [ "${#pending[@]}" -eq 0 ] || printf '%s\n' "${pending[@]}"
 }
@@ -2175,7 +2177,9 @@ cmd_ensure_listening() {
       started_once=1
     fi
     [ "$SECONDS" -lt "$deadline" ] || break
-    sleep 0.05
+    # A page open waits on this, so keep it short, but each round forks the
+    # generation and stamp readers: 10 Hz, not 20.
+    sleep 0.1
   done
   [ "$listening" -ne 3 ] || return 3
   printf 'error: listener is not running: %s\n' "$id" >&2
