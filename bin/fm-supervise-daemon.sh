@@ -56,9 +56,11 @@
 #     fm-classify-lib.sh's combined predicate - instead gets its own longer
 #     PAUSE_RESURFACE_SECS recheck, never a wedge escalation, whether its pane
 #     reads idle or busy; only a status append that stops declaring the wait
-#     ends that routing. A captain-held transfer is not rechecked at all while
-#     an away record (state/.afk-contract, never quiet mode's) exists: nobody
-#     is there to answer it, and the return brief lists it.
+#     ends that routing. A paused: wait for the captain's review
+#     (status_is_captain_review_wait) is rechecked as a wait the captain owes,
+#     not an external one. Neither it nor a captain-held transfer is rechecked
+#     at all while an away record (state/.afk-contract, never quiet mode's)
+#     exists: nobody is there to answer it.
 #     Crewmates are autonomous, so a delayed stale response does not stall a
 #     healthy crewmate's own progress.
 #     Buffered escalation delivery also has a max-defer alarm: if a digest stays
@@ -112,8 +114,9 @@
 #                                   idle or busy, before it re-surfaces as a
 #                                   recheck (default 14400, four hours); an
 #                                   `until` time cannot extend this bound, and a
-#                                   captain-held transfer is never rechecked
-#                                   while an away record exists
+#                                   captain-held transfer or captain-review
+#                                   wait is never rechecked while an away
+#                                   record exists
 #          FM_ESCALATE_BATCH_SECS   buffer window for batched escalation
 #                                   digests; 0 = flush immediately (default 90)
 #          FM_HEARTBEAT_SCAN_SECS   cadence for the catch-all status scan
@@ -474,7 +477,11 @@ classify_stale() {  # <window> <state> [<span-record> <span-status>]
     # re-surface cadence in housekeeping) rather than a wedge stale marker. Cheap:
     # a status-file read, no fm-crew-state.sh call, mirroring the
     # daemon's existing status-log classification.
-    printf 'pause|paused (awaiting external), rechecked on a long cadence: %s' "$declared"
+    if status_is_captain_review_wait "$declared"; then
+      printf "pause|paused (awaiting the captain's review), rechecked on a long cadence: %s" "$declared"
+    else
+      printf 'pause|paused (awaiting external), rechecked on a long cadence: %s' "$declared"
+    fi
     return
   fi
   if [ -n "$last" ] && status_is_captain_relevant "$last"; then
@@ -1556,7 +1563,8 @@ housekeeping() {  # <state>
     due="$state/.subsuper-pause-until-due-$key"
     until=
     bounded_until=0
-    if status_is_captain_held "$last" && fm_afk_contract_away_present "$state"; then
+    if { status_is_captain_held "$last" || status_is_captain_review_wait "$last"; } \
+      && fm_afk_contract_away_present "$state"; then
       continue
     fi
     status_mtime=$(_stat_file_mtime "$state/$task.status" 2>/dev/null || echo "$now")
@@ -1611,6 +1619,10 @@ housekeeping() {  # <state>
         last=$(status_declared_wait_line "$state/$task.status")
         if [ -n "$last" ] && status_is_captain_held "$last"; then
           if escalate_add "$state" "captain-held ${age}s (awaiting the captain, answer the held decision or release the hold): $win"; then
+            _now > "$marker"
+          fi
+        elif [ -n "$last" ] && status_is_captain_review_wait "$last"; then
+          if escalate_add "$state" "paused ${age}s (awaiting the captain's review, a wait the captain owes and not a stuck worker; hold a captain card for it or confirm one exists): $win"; then
             _now > "$marker"
           fi
         elif [ -n "$last" ] && status_is_paused "$last"; then

@@ -170,6 +170,8 @@ test_sweep_captain_review_wait_needs_a_captain_card() {
   axi "$home" hold external --kind external --reason "mis-kinded hold"
   add_inflight "$home" job %99 "paused [wait=job] [at=$OLD]: ci-wait before the human review round"
   add_inflight "$home" upstream %100 "paused [at=$OLD]: upstream CI queued for runners"
+  add_inflight "$home" tagged %102 "paused [wait=captain-review] [at=$OLD]: PR https://forge.example/demo/-/merge_requests/946 needs a decision on the API shape"
+  add_inflight "$home" tagjob %103 "paused [wait=job] [at=$OLD]: PR https://forge.example/demo/-/merge_requests/947 held as Draft for human review"
   add_inflight "$home" fresh %101 "paused [at=$(date +%s)]: waiting on the captain's review of the Draft PR"
   touch "$home/state/fresh.status"
   out=$(run_sweep "$home") || fail "sweep failed: $out"
@@ -178,6 +180,8 @@ test_sweep_captain_review_wait_needs_a_captain_card() {
   assert_equals "orphan captain-review-unheld" "$(row_of "$out" external)" "only a captain hold carries a captain-review wait"
   assert_equals "progressing paused" "$(row_of "$out" job)" "a job wait that mentions review is still the worker's own wait"
   assert_equals "progressing paused" "$(row_of "$out" upstream)" "an external wait stays a typed reason"
+  assert_equals "orphan captain-review-unheld" "$(row_of "$out" tagged)" "the [wait=captain-review] tag marks a review wait whatever its note says"
+  assert_equals "progressing paused" "$(row_of "$out" tagjob)" "a different wait tag outranks review wording in the note"
   assert_equals "progressing grace" "$(row_of "$out" fresh)" "a just-declared review wait gets the grace window for firstmate to hold a card"
   pass "sweep: a captain-review wait with no captain card is an orphan"
 }

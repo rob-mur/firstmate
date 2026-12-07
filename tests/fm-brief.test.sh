@@ -540,6 +540,8 @@ test_pr_based_dod_requires_non_draft() {
       "$mode: a draft must be marked ready before done"
     assert_grep "If you deliberately keep the PR a draft, append \`paused" "$brief" \
       "$mode: a deliberate draft must declare a wait instead of done"
+    assert_grep "append \`paused [wait=captain-review] [at=<epoch>]: {PR url and why the draft is held}\`" "$brief" \
+      "$mode: a draft held for the captain's review must carry the structured captain-review marker"
   done
   pass "fm-brief.sh: PR-based done requires a non-draft PR; a deliberate draft declares a wait"
 }
@@ -716,6 +718,8 @@ test_ship_brief_checks_ralph_steps_before_ready() {
     "ship brief does not run the ralph step check before a ready report"
   assert_grep "never in a \`done:\` or ready line" "$brief" \
     "ship brief lets a ralph MR with a missing step be reported ready"
+  assert_grep "append \`paused [wait=captain-review] [at=<epoch>]: {its full URL and what the captain must review}\`" "$brief" \
+    "ship brief does not mark a ralph MR held for the captain's review with the captain-review marker"
   pass "fm-brief.sh: ship brief checks a ralph MR's QA, break and /pr results before a ready report"
 }
 
