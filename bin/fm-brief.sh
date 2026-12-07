@@ -1083,6 +1083,7 @@ $RULE1
    copies that URL from your line rather than assembling one.
    Before you report a PR or MR that the ralph loop made as ready or for review, save its description, its comments and the ralph run summary to files and run \`$RALPH_STEPS --description <file> --evidence <file>...\`.
    If it prints \`incomplete:\`, run each step it names (QA, break, /pr) and check again; name any step still without a result in a \`needs-decision\` line, never in a \`done:\` or ready line.
+   When you stop with a PR or MR held for the captain's review, such as a Draft the ralph loop keeps for human review, append \`$PAUSED_VERB [wait=captain-review] [at=<epoch>]: {its full URL and what the captain must review}\` so firstmate reads the wait as the captain's, not yours.
    A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
    turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
 $CREWMATE_PAUSE_INSTRUCTIONS

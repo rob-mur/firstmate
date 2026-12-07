@@ -768,6 +768,21 @@ test_job_wait_tag_positions() {
   pass "the job-wait tag counts before the colon or at the note head, never later"
 }
 
+# The same one tag parser reads the captain-review kind; an untagged pause falls
+# back to the note match, and any other tag wins over review wording in the note.
+test_captain_review_wait_tag() {
+  local jl
+  for jl in 'paused [wait=captain-review] [at=1]: x' 'paused: [wait=captain-review] PR held' 'paused [at=1]: Draft held for human review' "paused: awaiting the captain's review"; do
+    ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_captain_review_wait "$jl" ) || fail "captain-review wait not read in: $jl"
+  done
+  for jl in 'paused [wait=job]: before the human review' 'paused [wait=other]: captain review' 'paused: waiting, [wait=captain-review] later' 'done [wait=captain-review]: x' 'captain-held: human review'; do
+    ! ( . "$ROOT/bin/fm-classify-lib.sh"; status_is_captain_review_wait "$jl" ) || fail "captain-review wait wrongly read in: $jl"
+  done
+  [ "$( . "$ROOT/bin/fm-classify-lib.sh"; status_wait_kind 'paused [at=1] [wait=captain-review]: x')" = captain-review ] \
+    || fail "status_wait_kind did not print the captain-review kind"
+  pass "the captain-review tag is read by the shared wait-tag parser, with the note match only as a fallback"
+}
+
 test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
   local w out rc=0
   w=$(make_world park-review-waits "$GH_URL")
@@ -1347,6 +1362,7 @@ fm_test_run \
   test_park_refuses_a_declared_wait_for_the_workers_own_job \
   test_park_refuses_a_job_wait_behind_supervisor_lines \
   test_job_wait_tag_positions \
+  test_captain_review_wait_tag \
   test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \

@@ -1195,6 +1195,55 @@ test_captain_held_never_rechecked_while_away_record_exists() {
   pass "a captain-held item is never rechecked while the away-posture record exists, and the recheck returns once the record is archived"
 }
 
+# A `[wait=captain-review]` pause is a wait the captain owes, not the worker's
+# own external dependency: the stale recheck names the captain's review and asks
+# for a captain card instead of claiming an external wait or a wedge, and, like a
+# captain-held transfer, it is absorbed silently while the away record exists.
+test_captain_review_wait_names_the_captain_and_is_silenced_while_away() {
+  local dir state fakebin out capture_file statusf window key pane_hash sig pid back
+  dir=$(make_case captain-review-wait); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"; statusf="$state/secondmate-review.status"
+  window="test:fm-secondmate-review"
+  printf 'idle awaiting review\n' > "$capture_file"
+  printf 'window=%s\nkind=secondmate\n' "$window" > "$state/secondmate-review.meta"
+  printf 'paused [wait=captain-review]: PR https://forge.example/demo/pull/9 held as Draft\n' > "$statusf"
+  back=$(( $(date +%s) - 500 ))
+  if [ "$(uname)" = Darwin ]; then touch -mt "$(date -r "$back" '+%Y%m%d%H%M.%S')" "$statusf"
+  else touch -m -d "@$back" "$statusf"; fi
+  sig=$(seen_sig "$statusf"); printf '%s' "$sig" > "$state/.seen-secondmate-review_status"
+  key=$(watch_window_key "$window")
+  pane_hash=$(hash_text "idle awaiting review")
+  printf '%s' "$pane_hash" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  write_away_record "$state"
+  export FM_FAKE_CREW_STATE='state: paused · source: status-log · held as Draft'
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "watcher rechecked a captain-review wait while the away-posture record exists: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || fail "a captain-review recheck was printed while the away-posture record exists"
+  [ ! -s "$state/.wake-queue" ] || fail "a captain-review recheck was queued while the away-posture record exists"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the intentional away-phase stop"
+  archive_away_record "$state"
+  : > "$out"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=240 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "watcher did not recheck a captain-review wait once the away record was archived"; }
+  grep -F "stale: $window" "$out" >/dev/null || fail "captain-review wait did not emit a stale recheck"
+  grep -F "awaiting the captain's review" "$out" >/dev/null || fail "captain-review recheck did not name the captain's review: $(cat "$out")"
+  grep -F "captain card" "$out" >/dev/null || fail "captain-review recheck did not ask for a captain card: $(cat "$out")"
+  grep -F "awaiting external" "$out" >/dev/null && fail "captain-review recheck claimed an external wait"
+  grep -F "possible wedge" "$out" >/dev/null && fail "captain-review wait was mislabeled a wedge"
+  unset FM_FAKE_CREW_STATE
+  pass "a captain-review wait names the captain's review, and is never rechecked while the away record exists"
+}
+
 # Quiet mode's record is a present captain (bin/fm-afk-contract.sh AWAY OR
 # QUIET), so it silences nothing: the same hold is rechecked with that record
 # live, both on the watcher's own cadence and through the one-shot handoff a
@@ -2192,6 +2241,7 @@ fm_test_run \
   test_nonterminal_paused_rechecks_authoritative_state \
   test_paused_authoritative_working_preserves_wedge_timer \
   test_captain_held_never_rechecked_while_away_record_exists \
+  test_captain_review_wait_names_the_captain_and_is_silenced_while_away \
   test_live_captain_held_first_sight_silenced_by_away_record \
   test_backlog_hold_never_rechecked_while_away_record_exists \
   test_afk_one_shot_never_hands_off_captain_held_under_away_record \

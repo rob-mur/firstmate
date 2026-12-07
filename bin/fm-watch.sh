@@ -644,11 +644,12 @@ afk_present() { [ -e "$STATE/.afk" ]; }
 # their condition-aware cadence in both postures.
 away_record_present() { fm_afk_contract_away_present "$STATE"; }
 
-# captain_held_silenced <status-line>: 0 when the line declares a captain-held
-# transfer and an away record exists, so every stale path absorbs the pane
-# silently instead of rechecking it.
+# captain_held_silenced <status-line>: 0 when the line declares a wait the
+# captain owes - a captain-held transfer or a `[wait=captain-review]` pause
+# (status_is_captain_review_wait in fm-classify-lib.sh) - and an away record
+# exists, so every stale path absorbs the pane silently instead of rechecking it.
 captain_held_silenced() {  # <status-line>
-  status_is_captain_held "$1" && away_record_present
+  { status_is_captain_held "$1" || status_is_captain_review_wait "$1"; } && away_record_present
 }
 
 hash_pane() {
@@ -2099,6 +2100,11 @@ wedge_wait_evidence() {  # <task> -> one wait_record on stdout
       captain 'answer the held decision or release the hold' "$statusf"
     return 0
   fi
+  if status_is_captain_review_wait "$last"; then
+    wait_record 'captain review' "awaiting the captain's review - declared review wait" \
+      captain 'review the held PR or hold a captain card for it' "$statusf"
+    return 0
+  fi
   if status_is_paused "$last" \
     && { ! until=$(status_paused_until "$last") || [ "$(date +%s)" -lt "$until" ]; }; then
     wait_record 'declared wait' 'awaiting external' \
@@ -3092,8 +3098,10 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <awake-statu
 # The recheck distinguishes the declared dependency from a captain decision:
 # the legacy external-wait wording for paused: (bin/fm-classify-lib.sh), and the
 # captain themself for a verified hold. Only the captain-held verb takes the second
-# wording; a caller that reached the bounded cadence off pause tracking alone, with
-# no declaring verb left on the log, keeps the external-wait wording it always had.
+# wording, and a `[wait=captain-review]` pause takes a third that names the review
+# the captain owes and asks for a captain card; both are silenced while the away
+# record exists. A caller that reached the bounded cadence off pause tracking alone,
+# with no declaring verb left on the log, keeps the external-wait wording it always had.
 handle_paused_stale() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key statusf mtime age awake detail reason declaration last until now min_age rc snapshot pause_age silent=0
   if paused_wait_superseded "$win" "$task"; then return 0; fi
@@ -3137,6 +3145,13 @@ handle_paused_stale() {  # <window> <task> <hash>
     fi
     detail="captain-held, awaiting the captain"
     reason="captain-held ${age}s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold"
+  elif status_is_captain_review_wait "$last"; then
+    if away_record_present; then
+      triage_log "absorbed stale (awaiting the captain's review, never rechecked while the away-posture record exists): $win"
+      return 0
+    fi
+    detail="paused, awaiting the captain's review"
+    reason="paused ${age}s, awaiting the captain's review - a wait the captain owes, rechecked on a long cadence not a wedge; hold a captain card for it or confirm one exists"
   elif fm_paused_run_recorded "$STATE" "$task" "$last"; then
     # The check sweep already woke the supervisor for this wait's finished CI
     # run under this scope; hold the cadence from that wake, not the until time.
@@ -3235,7 +3250,7 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
       declared="declared:$(fm_wake_signal_sig "$statusf" || true)"
       if captain_held_silenced "$(status_declared_wait_line "$statusf")"; then
         printf '%s' "$declared" > "$STATE/.stale-$key"
-        triage_log "absorbed busy over-age pane (captain-held, never rechecked while the away-posture record exists): $win"
+        triage_log "absorbed busy over-age pane (awaiting the captain, never rechecked while the away-posture record exists): $win"
         return 0
       fi
       if [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" != "$declared" ]; then
@@ -3989,7 +4004,9 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     declared=0
     bounded=0
     STALE_WAIT_DECLARATION=$(stale_wait_declaration "$task")
-    if until=$(status_paused_until "$last"); then
+    if captain_held_silenced "$last"; then
+      throttled=0
+    elif until=$(status_paused_until "$last"); then
       now=$(date +%s)
       if [ "$now" -lt "$until" ]; then
         throttled=0
@@ -6151,11 +6168,12 @@ EOF
           :
         elif afk_present; then
           # Daemon owns triage: one-shot per distinct stale hash, as before,
-          # except that a captain-held pane is never handed over while the
-          # away-posture record exists (captain_held_silenced).
+          # except that a pane awaiting the captain (captain-held or a marked
+          # captain-review wait) is never handed over while the away-posture
+          # record exists (captain_held_silenced).
           if captain_held_silenced "$last"; then
             printf '%s' "$h" > "$sf"
-            triage_log "absorbed stale (captain-held, never rechecked while the away-posture record exists): $w"
+            triage_log "absorbed stale (awaiting the captain, never rechecked while the away-posture record exists): $w"
           elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
             stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
             fm_wake_append stale "$w" "$stale_reason" || exit 1
