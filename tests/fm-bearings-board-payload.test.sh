@@ -782,13 +782,13 @@ test_a_wait_or_park_hold_moves_to_the_waiting_group_and_questions_lead_cards() {
   jq '.decisions_open += [
         {id: "w1", key: "w1", verb: "captain-hold", title: "Forge ops", reason: "Parked for the weekend; resume Monday", owner: "(main)"},
         {id: "w2", key: "w2", verb: "captain-hold", title: "Release", reason: "hold until the captain re-runs forge ops", owner: "(main)"},
-        {id: "w3", key: "w3", verb: "captain-hold", title: "Dated", reason: "needs a call", hold_until: "2026-12-01", owner: "(main)"},
+        {id: "w3", key: "w3", verb: "captain-hold", title: "Dated", reason: "needs a call", hold_until: "2999-12-01", owner: "(main)"},
         {id: "q1", key: "q1", verb: "captain-hold", title: "Resume?", reason: "Should we resume the migration until Monday or cancel it?", owner: "(main)"},
         {id: "q2", key: "q2", verb: "captain-hold", title: "Pick a name", reason: "Choose the public name", owner: "(main)"}]' \
     "$TMP_ROOT/snap.json" > "$snap"
   p=$("$GEN" --snapshot "$snap") || fail "the generator failed"
   assert_equals "w1,w2,w3" "$(jq -r '[.waiting[].key] | join(",")' <<<"$p")" "waits, parks and future-dated holds go to the waiting group"
-  assert_equals "until 2026-12-01: needs a call" "$(jq -r '.waiting[] | select(.key == "w3") | .reason' <<<"$p")" "a hold dated in the future waits with its date"
+  assert_equals "until 2999-12-01: needs a call" "$(jq -r '.waiting[] | select(.key == "w3") | .reason' <<<"$p")" "a hold dated in the future waits with its date"
   assert_equals "alpha-fix,old-row,q1,q2" "$(jq -r '[.captains_call[].key] | join(",")' <<<"$p")" "a reason with a question mark, or no wait wording, stays a decision card"
   assert_equals "Parked for the weekend; resume Monday" "$(jq -r '.waiting[0].reason' <<<"$p")" "a waiting row carries its hold reason"
   assert_equals "Forge ops" "$(jq -r '.waiting[0].title' <<<"$p")" "a waiting row carries its task title"
