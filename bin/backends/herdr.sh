@@ -1763,8 +1763,13 @@ fm_backend_herdr_session_leader() {  # <command...>
 fm_backend_herdr_server_ensure() {  # <session>
   local session=$1 status running socket out i dir owner_marker replacing_marker owner polls=60
   status=$(fm_backend_herdr_cli "$session" status --json 2>/dev/null)
-  running=$(printf '%s' "$status" | jq -r '.server.running // false' 2>/dev/null)
-  socket=$(printf '%s' "$status" | jq -r '.server.socket // empty' 2>/dev/null)
+  # One jq start reads both fields: the running flag on the first line and the
+  # socket path, possibly empty, on the second.
+  status=$(printf '%s' "$status" \
+    | jq -r '(.server.running // false | tostring), (.server.socket // "" | tostring)' 2>/dev/null)
+  running=${status%%$'\n'*}
+  socket=
+  case "$status" in *$'\n'*) socket=${status#*$'\n'} ;; esac
   if [ -z "$socket" ]; then
     [ "$running" = "true" ] && return 0
   else
@@ -3247,9 +3252,21 @@ fm_backend_herdr_target_observable() {  # <target>
   [ "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION")" = running ]
 }
 
+# FM_BACKEND_HERDR_READY_MEMO, when a caller sets it, names a file listing one
+# session per line whose server this caller already verified running. The
+# watcher empties it at the start of every poll, so a pane read and the busy
+# check that follows it in the same poll verify each server once, not twice,
+# even though they run in separate child shells. Unset, every call verifies.
 fm_backend_herdr_target_ready() {  # <target>
+  local memo=${FM_BACKEND_HERDR_READY_MEMO-} line
   fm_backend_herdr_parse_target "$1" || return 1
+  if [ -n "$memo" ] && [ -f "$memo" ]; then
+    while IFS= read -r line; do
+      [ "$line" != "$FM_BACKEND_HERDR_SESSION" ] || return 0
+    done < "$memo"
+  fi
   fm_backend_herdr_server_ensure "$FM_BACKEND_HERDR_SESSION" || return 1
+  [ -z "$memo" ] || printf '%s\n' "$FM_BACKEND_HERDR_SESSION" >> "$memo" 2>/dev/null || :
 }
 
 # fm_backend_herdr_current_path: the live FOREGROUND process's cwd, or empty on
