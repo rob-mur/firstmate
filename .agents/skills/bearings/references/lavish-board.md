@@ -93,6 +93,7 @@ Rebuild by hand with the payload generator and `build` when you need the board c
 
 The board is the captain's one Lavish tab.
 Any other page - an understand page, an MR review page, or a page a skill from another repository builds - registers through `bin/fm-board-page.sh`, the one entry point whose header owns the page contract and paths, and shows inside the board instead of opening a tab.
+When a board answer asks for an understand page, route it as the understand skill's markdown form (`page.md`, never a Lavish HTML page): the worker registers it with `bin/fm-board-page.sh`, and its card links it as `page:<id>`.
 A skill from another repository finds it as the `fm-board-page` command that `bin/fm-board-page.sh install` writes, and runs its page standalone until that command exists.
 Each live page gets a tab in the board header; the captain opens it in place and returns with "Back to board" or the bearings header.
 "Full screen" fills the window below the board header with the open page without reloading it, and the same button or Esc leaves it.

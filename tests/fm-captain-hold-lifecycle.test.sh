@@ -3390,7 +3390,7 @@ test_hold_checks_each_linked_board_page() {
     fail "hold accepted a link to a page with no page.html"
   fi
   assert_equals "$(cat "$err")" \
-    "fm-captain-hold: --link page:bare-plan names no board page: its folder has no page.html" \
+    "fm-captain-hold: --link page:bare-plan names no board page: its folder has no page.html or page.md" \
     "the refusal of a page with no page.html is not one plain line naming it"
   if run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
       --option a --link "page:good-plan" --link "page:bad-plan Bad plan" >/dev/null 2>"$err"; then
@@ -3415,6 +3415,24 @@ test_hold_checks_each_linked_board_page() {
     "a refused re-hold changed the recorded links"
   [ ! -e "$home/bearings/__pycache__" ] || fail "the page check wrote bytecode beside the run script"
   pass "a hold refuses a missing or failing board page and accepts a passing or visual one"
+}
+
+# A page:<page-id> link may name a markdown-only page (the understand skill's
+# md form: page.md and no page.html), which the board serves as page.md.
+test_hold_accepts_a_markdown_only_board_page() {
+  local home id err
+  home=$(make_home hold-page-md)
+  id=sample-md-call
+  fm_test_board_page "$home" md-plan
+  rm -f "$home/.lavish/pages/md-plan/page.html"
+  printf '# The plan\n' >"$home/.lavish/pages/md-plan/page.md"
+  err="$home/hold.err"
+  run_captain "$home" hold "$id" --title "Pick a plan" --reason "which plan?" --repo sample \
+    --option a --link "page:md-plan The plan" >/dev/null 2>"$err" \
+    || fail "hold refused a link to a markdown-only page: $(cat "$err")"
+  assert_equals "$(hold_choices "$home" "$id" | jq -c '[.links[].target]')" '["page:md-plan"]' \
+    "the held task did not record its markdown page link"
+  pass "a hold accepts a page link to a markdown-only board page"
 }
 
 # When the board's check cannot decide, the hold goes ahead without it and
@@ -3698,6 +3716,7 @@ test_hold_records_options_and_links
 test_hold_notes_a_gitlab_mr_link_without_a_review_verdict
 test_hold_refuses_malformed_choices
 test_hold_checks_each_linked_board_page
+test_hold_accepts_a_markdown_only_board_page
 test_hold_page_check_skips_when_it_cannot_run
 test_active_rehold_moves_set_time_only_for_a_new_reason
 test_restamp_and_republish_reraise_an_active_hold

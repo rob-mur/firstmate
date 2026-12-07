@@ -22,7 +22,9 @@
 #          $FM_HOME/.lavish/pages/<page-id>/, as the only stdout line, and copy
 #          the page relay into it. Write the page's entry file there as
 #          page.html, with `<script src="lavish-relay.js"></script>` before the
-#          page's own script, then run open. dir registers nothing.
+#          page's own script, or as page.md alone (the understand skill's
+#          markdown form, which the board shows as plain text), then run open.
+#          dir registers nothing.
 #          <page-id> is a slug: lowercase letters, digits and dashes, starting
 #          with a letter or digit, at most 64 characters.
 #          Exit 3 when this home has no board ($FM_HOME/.lavish/bearings-board.html)
@@ -32,9 +34,10 @@
 #          as the only stdout line, with nothing created or copied. Exit 1 when
 #          no page by that id is registered, and exit 3 when this home has no
 #          board and no parent board to use (below). The folder need not hold
-#          a page.html yet; a caller that needs the page checks for it there.
+#          its entry file yet; a caller that needs the page checks for it there.
 # open     Register the page and ask the board to refresh, which lists it and
-#          shows it in place. Refused while the folder has no page.html, because
+#          shows it in place. Refused while the folder has no page.html and no
+#          regular, non-symlink page.md (the board's own entry rule), because
 #          the board loads the page as soon as the captain opens it. Prints the
 #          folder like dir. Opening an already registered page keeps its folder
 #          and answers, sets the new title, and makes it live again. Exit 3 when
@@ -268,7 +271,8 @@ cmd_open() {
   done
   [ -n "$title" ] || die "open needs --title"
   dir=$(page_dir "$id") || exit
-  [ -f "$dir/page.html" ] || die "write $dir/page.html before open; the board loads it as soon as the captain opens it"
+  [ -f "$dir/page.html" ] || { [ ! -e "$dir/page.html" ] && [ -f "$dir/page.md" ] && [ ! -L "$dir/page.md" ]; } \
+    || die "write $dir/page.html or page.md before open; the board loads it as soon as the captain opens it"
   mkdir -p "$(inbox "$id")/handled" || die "cannot create the inbox for $id"
   # shellcheck disable=SC2016 # jq program text, not shell expansion.
   write_json "$(record "$id")" \

@@ -809,6 +809,28 @@ test_build_links_a_markdown_only_page_to_its_page_md() {
   pass "build links a markdown-only page to its page.md and keeps page.html otherwise"
 }
 
+# An understand page asked for through the board is the skill's markdown form:
+# fm-board-page.sh open registers its md-only folder and build serves page.md.
+test_a_markdown_page_registered_through_open_is_served_as_page_md() {
+  local home data dir
+  home=$(make_home md-open)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  mkdir -p "$home/.lavish"
+  printf '<html></html>\n' > "$home/.lavish/bearings-board.html"
+  dir=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$ROOT/bin/fm-board-page.sh" dir understand-md) || fail "dir failed"
+  printf '# Understand\n' > "$dir/page.md"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+    "$ROOT/bin/fm-board-page.sh" open understand-md --title "Understand" >/dev/null \
+    || fail "open refused a markdown-only page"
+  run_board "$home" build "$data" >/dev/null || fail "a board with a registered markdown page did not build"
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    [.pages[] | {id, title, href}] == [{"id":"understand-md","title":"Understand","href":"pages/understand-md/page.md"}]' \
+    >/dev/null || fail "the opened markdown page was not served as page.md: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c .pages)"
+  pass "a markdown-only page registered through open is listed and served as its page.md"
+}
+
 
 # A page whose worker last reported a day after the page was last written:
 # the card linking it is held back, page-backed or not; a page rebuilt at
@@ -2888,6 +2910,7 @@ test_charted_kind_is_optional_and_accepts_both_values
 test_an_underway_row_may_link_its_mr
 test_build_lists_live_pages_and_refuses_payload_pages
 test_build_links_a_markdown_only_page_to_its_page_md
+test_a_markdown_page_registered_through_open_is_served_as_page_md
 test_build_lists_a_recordless_page_folder_a_card_links
 test_build_flags_a_card_whose_page_missed_its_workers_last_report
 test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report
