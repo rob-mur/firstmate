@@ -1185,7 +1185,7 @@ status_open_decisions() {  # <status-file> [<kind>]
 # them here. Same fold and arguments as status_open_decisions; a decision that
 # closed and reopened keeps only the lines since it reopened.
 status_open_decision_history() {  # <status-file> [<kind>]
-  local f=$1 kind=${2:-} line resolve held open='' hist='' kept h verb key note
+  local f=$1 kind=${2:-} line resolve held open='' hist='' kept h verb key note __fm_fold_next
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
@@ -1196,7 +1196,7 @@ status_open_decision_history() {  # <status-file> [<kind>]
       needs-decision|blocked|done|failed|"$resolve"|"$held") ;;
       *) continue ;;
     esac
-    open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "" __fm_fold_next; open=$__fm_fold_next
     kept=''
     while IFS= read -r h; do
       [ -n "$h" ] || continue
@@ -1206,8 +1206,8 @@ $hist
 EOF
     hist=$kept
     case "$verb" in needs-decision|blocked) ;; *) continue ;; esac
-    key=$(_fm_decision_key "$line") || continue
-    note=$(status_line_note "$line")
+    _fm_decision_key "$line" default key || continue
+    status_line_note "$line" note
     case $'\n'"$open" in
       *$'\n'"$key"$'\t'"$verb"$'\t'"$note"*) hist="${hist}${key}"$'\t'"${note}"$'\n' ;;
     esac
@@ -1528,7 +1528,7 @@ EOF
 # whose leading word is followed by neither whitespace, a colon, nor a bracket
 # tag cannot be a transition, because the fold's own declaration guard rejects it.
 status_key_closing_verb() {  # <status-file> <key>
-  local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates
+  local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates __fm_fold_next
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   [ -n "$want" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1553,7 +1553,7 @@ status_key_closing_verb() {  # <status-file> <key>
     esac
     was=0
     _fm_open_set_has "$open" "$want" && was=1
-    open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "" __fm_fold_next; open=$__fm_fold_next
     if [ "$was" = 1 ] && ! _fm_open_set_has "$open" "$want"; then
       verb=$event
     fi
@@ -1864,7 +1864,7 @@ _fm_status_presentation_anchor_valid() {  # <anchor-or-empty>
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local target_cursor kind fold_version timed=${3:-}
+  local target_cursor kind fold_version timed=${3:-} __fm_fold_next
   case "$timed" in ''|timed) ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1962,7 +1962,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
     held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
     while IFS= read -r line || [ -n "$line" ]; do
-      open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed")
+      _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed" __fm_fold_next; open=$__fm_fold_next
     done < "$chunk_file"
     rm -f "$chunk_file"
     offset=$size
@@ -3060,11 +3060,11 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
-    after=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
+    _fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "" after
     [ -n "$after" ] || origins=''
-    key=$(_fm_decision_key "$line") || { open=$after; continue; }
-    verb=$(status_line_verb "$line")
-    note=$(status_line_note "$line")
+    _fm_decision_key "$line" default key || { open=$after; continue; }
+    status_line_verb "$line" verb
+    status_line_note "$line" note
     case "$verb" in
       needs-decision|blocked)
         if _fm_open_set_has "$after" "$key" \
