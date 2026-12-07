@@ -3,11 +3,11 @@
 ## Lavish board mode
 
 `/bearings lavish` adds one deliverable beside the unchanged chat digest: the interactive fleet board, a myfirstmate-styled Lavish page where the captain answers Captain's Call items directly instead of replying in chat.
-`bin/fm-bearings-board.sh` owns every board mechanic - the stable board path, fm-bearings-board.v1 payload validation, the board data file beside the page, live Lavish session verification and ended-session reopening, the any-origin answer binding, and listener registration - so the per-invocation work is generating the payload and running its `build`.
+`bin/fm-bearings-board.sh` owns every board mechanic - the stable board path, fm-bearings-board.v1 payload validation, the board data file beside the page, live Lavish session verification and ended-session reopening, the any-origin answer binding, and listener registration - so the per-invocation work is running the board command, `bin/fm-board-refresh.sh`, which generates the payload and runs that `build`.
 
 `bin/fm-bearings-board-payload.sh` owns the payload's shape, so the board is identical every session.
 It maps the fleet snapshot to the fm-bearings-board.v1 payload deterministically: one decision card per captain-held task id (keyed by the task id, titled and described from the held task's own record), every non-done in-flight row as Underway with its projected `name`, landed rows, and the gates and warnings as Charted Next with `kind`, `dispatchable`, `filed`, `repo` and the omitted-row counts derived from structured fields.
-Run `bin/fm-bearings-board-payload.sh > <payload.json>` (add `--include-prs` when the digest used live PRs), then `bin/fm-bearings-board.sh build <payload.json>`.
+Run `bin/fm-board-refresh.sh` (add `--include-prs` when the digest used live PRs); it prints build's output, including the board data path, and its header owns the run: the board verdicts command, the payload, the build, and routing each card fault to the home that owns it.
 Add nothing for a plain board.
 The payload built this way also asks GitLab, read-only and bounded, for the captain's open MRs - authored or awaiting their review - that the rest of the board does not show by URL or full reference, and the board lists them below Captain's Call as information rows - title, one state line and the full URL - never as decision cards; when GitLab cannot be read the group is simply absent.
 The board opens on step 1, one priority list of every Captain's Call decision, which the captain reorders (drag or arrows), most important first.
@@ -15,7 +15,7 @@ Repeated down presses on any row walk the list below it, leaving the rows above 
 Clicking a decision row opens its card; "Start answering" deals the cards in the list's order.
 A task under way is not a decision, so the board never lists it unless it is blocked or needs a decision, in which case it is a question card; a sent priority carries the tasks under way after the decisions in their recorded order, so their stored rank survives.
 "Reorder" returns from the cards to the list at any time, including after answers are queued or sent.
-The "bearings" header returns to the board's home view in place from anywhere on the board - a shown page, full screen, or the cards - and to the priority list whenever a decision waits, even one left after the agent refreshes the board for a send.
+The "bearings" header returns to the board's home view in place from anywhere on the board - a shown page, full screen, or the cards - and to the priority list whenever a decision waits, even one left after a rebuild.
 The list's order survives a refresh and rebuild like a queued answer, and a row added since asks to be placed again.
 `bin/fm-bearings-board-payload.sh` already sorts cards and tasks by the stored priority, so a rebuilt board starts in the captain's order.
 Every question card carries real default answer choices derived from its question, and the standard reconcile choice stays secondary.
@@ -85,9 +85,11 @@ A `priority` annotation (context schema `fm-bearings-priority.v1`, `keys` highes
 The process-to-event runner records it as soon as it captures the board's result, once per result and only from the board's own session, and drops ids whose task or decision has closed; do not record it by hand (the `bin/fm-board-priority.sh` header owns the store, `data/board-priority.txt`, and those rules).
 Echo the recorded order from `bin/fm-board-priority.sh show` in chat.
 The session digest and wake drain print the ranking as CAPTAIN PRIORITY; read it with `bin/fm-board-priority.sh show` whenever you choose which queued task to dispatch, which wake to handle, or which decision to raise or answer next: a higher-ranked task goes first unless a dependency, blocker, time gate or capacity limit makes it unsafe, and say so when you skip one.
-The board refreshes itself on every fleet state change - each queued wake, captain hold, answer or reconcile, question a worker raises or re-raises, task cleanup, and main wake drain kicks `bin/fm-board-refresh.sh` in the background whenever a board exists, and the watcher's poll kicks it once no pass has looked for a few minutes, so a quiet fleet with no events still shows current live state - and a burst becomes one rebuild of the same Lavish session, only while the session is not ended, its inputs moved, and the generated payload changed, and never reopening a session the captain ended (the script header owns its triggers, input check, debounce, lock and failure handling), so the stored priority carries the captain's ranking across each rebuild; the board's own order store keeps only a reorder the captain made that is not yet recorded, and a newly stored ranking replaces it on an open page.
+The board is pull only: it is rebuilt only when the captain runs `/bearings lavish` again, and nothing rebuilds it in the background - no wake, hold, answer, steer, cleanup, page, or watcher poll - so an open board shows the fleet as of its last run.
+Do not rebuild it on your own; the captain's next `/bearings lavish` is the refresh.
+Answers, page actions, and comments still reach their owners at once without a rebuild, because the process-event runner routes them from the board's Lavish session.
+The stored priority carries the captain's ranking across each rebuild; the board's own order store keeps only a reorder the captain made that is not yet recorded, and a newly stored ranking replaces it on an open page.
 A rebuild never reloads the captain's open page: the page patches only the cards that changed and leaves alone a card the captain is answering.
-Rebuild by hand with the payload generator and `build` when you need the board current at once.
 
 ### Pages shown in place
 
@@ -105,7 +107,8 @@ A page's actions ride the board's Lavish session as rows tagged `page`, and the 
 Lavish keeps a queued page action only in the browser tab that queued it until the captain sends it, so the board shows a page action Lavish did not confirm as an error with "Queue again", and one still unsent as a notice with "Send to agent" and a mark on the page's tab.
 The page relay queues a form the captain changed before anything is sent, and the board flags a changed form it could not queue with the same notice and tab mark; the `wait` text in `bin/fm-board-page.sh` owns that contract.
 Input the captain has not sent outlives a page drawing its form again and any reload of a page, the board or the browser tab, because the relay keeps it as a draft per question that the board stores in Lavish's review state; the same `wait` text owns that contract.
-A board is built only by its own home's code, so a refresh another home's code kicks never rewrites the board file and makes Lavish reload it; the `bin/fm-board-refresh.sh` header owns that rule.
+A page registered or ended since the last board run shows or leaves on the next one.
+A board is built only by its own home's code, so another home's code never rewrites the board file and makes Lavish reload it; the `bin/fm-board-refresh.sh` header owns that rule.
 A board wake that still lists `page` rows means their page was not registered, the route failed, or no live task owns the page (the action then waits in the page inbox, and the `route` header in `bin/fm-board-page.sh` owns what counts as live): check `bin/fm-board-page.sh list`, get the action to whoever owns the page, and never answer a page's action as a board decision.
 Each answer carries the captain's priority, as `[priority N of M]` in its label and as `order` and `order_total` in its context data.
 When a result holds several answers, handle them lowest `order` first, and echo that sequence in chat.
@@ -114,7 +117,7 @@ Route the non-decision keys yourself:
 - `merge.<task-id>` is the captain's explicit merge order; follow the merge ruling below.
 - `dispatch.charted` carries comma-separated task ids the captain picked to start now; verify each id against the current backlog - still queued, blocker and time gate actually clear - then dispatch through the normal lifecycle, and report any id that no longer qualifies instead of forcing it.
 
-After handling, rebuild the board from a fresh snapshot so acted-on items leave Captain's Call, and echo every action taken in chat so the board and chat never diverge silently.
+After handling, echo every action taken in chat so the board and chat never diverge silently; acted-on items leave Captain's Call on the captain's next `/bearings lavish`.
 
 ### The merge-click ruling (captain-decided)
 

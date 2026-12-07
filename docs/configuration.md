@@ -2414,10 +2414,10 @@ TUI_BOARD_HOME="$FM_HOME" TUI_BOARD_BROKEN="$FM_STATE/board-broken.json" <bearin
 ```
 
 That mode only computes the verdicts and rewrites the verdicts file: it records none of the captain's saved answers, writes no card or board file, and sends nothing to firstmate.
-`bin/fm-board-refresh.sh` runs the command, with this home's `FM_HOME` and `FM_STATE` set, on each refresh pass that is not already skipped for an ended or unreachable board, before it decides whether the board inputs changed.
+`bin/fm-board-refresh.sh`, the board command `/bearings lavish` runs, runs the command with this home's `FM_HOME` and `FM_STATE` set on each board run that finds Lavish reachable, before it builds the board.
 When the file is absent or has no command line, nothing runs.
-A command that fails or times out never fails the refresh, and the first failure of an episode is logged once in `state/.board-refresh.log`.
-The script's header owns the timeout, the failure log, and how republished verdicts count as a change.
+A command that fails or times out never fails the board run, and the first failure of an episode is logged once in `state/.board-refresh.log`.
+The script's header owns the timeout and the failure log.
 
 `bin/fm-captain-hold.sh hold` also reads this file, from the home whose board shows the page, to find the bearings `run` script: the absolute path just before `--verdicts`.
 It loads that script read-only through `bin/fm-board-page-check.py` and refuses a hold whose `page:` link fails the board's own page check.

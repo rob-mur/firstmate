@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Behavior tests for bin/fm-board-refresh.sh and its triggers: an open bearings
-# board is rebuilt when fleet state changes, and only then; a burst of changes
-# coalesces into one rebuild; no pass runs while the session is ended or no input
-# moved, and a reopened board catches up; and every open captain hold shows on
-# the board exactly once.
+# Behavior tests for bin/fm-board-refresh.sh: the bearings board is pull only.
+# Each board run (/bearings lavish) rebuilds it with the current fleet, reopens
+# an ended session, publishes card checks and routes their notices; no fleet
+# event, wake, steer, worker status line or watcher poll rebuilds it; and every
+# open captain hold shows on the board exactly once.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -70,8 +70,14 @@ in_home() {  # <home> <command...>
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     LAVISH_AXI_STATE_DIR="$home/lavish-state" \
-    FM_BOARD_REFRESH_MIN_INTERVAL=0 FM_BOARD_REFRESH_DEBOUNCE=0 \
     "$@"
+}
+
+# One board run, the way /bearings lavish starts it, with its output dropped.
+run_board() {  # <home> [refresh args...]
+  local home=$1
+  shift
+  in_home "$home" "$REFRESH" "$@" >/dev/null
 }
 
 build_initial_board() {  # <home>
@@ -82,20 +88,6 @@ build_initial_board() {  # <home>
 
 rebuilt_count() {  # <home>
   grep -c 'rebuilt board' "$1/state/.board-refresh.log" 2>/dev/null || true
-}
-
-# Wait up to ~10s for the detached refresher to log <n> rebuilds and finish.
-await_rebuilds() {  # <home> <n>
-  local i=0
-  while [ "$i" -lt 100 ]; do
-    if [ "$(rebuilt_count "$1")" -ge "$2" ] && [ ! -e "$1/state/.board-refresh.lock" ] \
-      && [ ! -e "$1/state/.board-refresh.pending" ]; then
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 0.1
-  done
-  return 1
 }
 
 add_task() {  # <home> <id>
@@ -111,7 +103,7 @@ end_session() {  # <home>
     && mv "$1/lavish-state/state.tmp" "$1/lavish-state/state.json"
 }
 
-# Run the refresher with a payload command that counts each fleet snapshot.
+# One board run with a payload command that counts each fleet snapshot.
 counted_refresh() {  # <home> <refresh args...>
   local home=$1
   shift
@@ -120,7 +112,7 @@ counted_refresh() {  # <home> <refresh args...>
       "$home" "$ROOT/bin/fm-bearings-board-payload.sh" > "$home/counted-payload"
     chmod +x "$home/counted-payload"
   fi
-  FM_BOARD_REFRESH_PAYLOAD="$home/counted-payload" in_home "$home" "$REFRESH" "$@"
+  FM_BOARD_REFRESH_PAYLOAD="$home/counted-payload" in_home "$home" "$REFRESH" "$@" >/dev/null
 }
 
 payload_runs() {  # <home>
@@ -138,28 +130,32 @@ path_without_lavish() {
   printf '%s\n' "$out"
 }
 
-test_a_home_without_a_board_is_left_alone() {
-  local home
-  home=$(make_home no-board)
-  in_home "$home" "$REFRESH" || fail "refresh failed with no board"
-  [ ! -e "$home/.lavish/bearings-board.html" ] || fail "refresh created a board"
-  [ ! -e "$home/state/.board-refresh.log" ] || fail "refresh did work with no board"
-  pass "a home without a board is left alone"
+test_a_run_builds_the_board_and_prints_where_it_is() {
+  local home out
+  home=$(make_home first-run)
+  add_task "$home" t1
+  out=$(in_home "$home" "$REFRESH") || fail "the first board run failed: $(cat "$home/state/.board-refresh.log" 2>&1)"
+  [ -f "$home/.lavish/bearings-board.html" ] || fail "the run did not build a board"
+  grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the built board does not show the fleet"
+  grep -q '^data: ' <<<"$out" || fail "the run did not print the build output: $out"
+  assert_equals "1" "$(rebuilt_count "$home")" "the run did not log one rebuild"
+  [ ! -e "$home/state/.board-refresh.lock" ] || fail "the run left its lock behind"
+  pass "a board run builds the board, even in a home that had none, and prints the build output"
 }
 
-test_the_board_is_rebuilt_only_when_fleet_state_changes() {
+test_every_run_rebuilds_the_board_with_the_current_fleet() {
   local home
-  home=$(make_home changes)
+  home=$(make_home every-run)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "first refresh failed"
-  [ "$(rebuilt_count "$home")" = 1 ] || fail "the first refresh did not record a baseline build"
-  in_home "$home" "$REFRESH" || fail "second refresh failed"
-  [ "$(rebuilt_count "$home")" = 1 ] || fail "an unchanged fleet rebuilt the board"
+  run_board "$home" || fail "first run failed"
+  run_board "$home" || fail "second run failed"
+  [ "$(rebuilt_count "$home")" = 2 ] || fail "an unchanged fleet was not rebuilt on request"
   add_task "$home" t1
-  in_home "$home" "$REFRESH" || fail "third refresh failed"
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "a new task did not rebuild the board"
+  ! grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "a new task reached the board with no board run"
+  run_board "$home" || fail "third run failed"
+  [ "$(rebuilt_count "$home")" = 3 ] || fail "a run after a new task did not rebuild the board"
   grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the rebuilt board does not show the new task"
-  pass "the board is rebuilt only when fleet state changes"
+  pass "every board run rebuilds the board with the current fleet, and nothing else does"
 }
 
 test_a_priority_change_rebuilds_the_board() {
@@ -168,184 +164,104 @@ test_a_priority_change_rebuilds_the_board() {
   add_task "$home" t1
   add_task "$home" t2
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline refresh failed"
   in_home "$home" "$PRIO" set t2 t1 || fail "set failed"
-  in_home "$home" "$REFRESH" || fail "refresh after a priority change failed"
+  run_board "$home" || fail "refresh after a priority change failed"
   [ "$(rebuilt_count "$home")" = 2 ] || fail "a new priority did not rebuild the board"
   pass "a stored priority change rebuilds the board"
 }
 
-test_the_throttle_defers_a_refresh_and_the_lock_hands_it_on() {
-  local home start
-  home=$(make_home guards)
+test_a_held_lock_refuses_a_second_run_and_a_stale_one_is_reclaimed() {
+  local home err
+  home=$(make_home lock)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  add_task "$home" t1
-  start=$(date +%s)
-  in_home "$home" env FM_BOARD_REFRESH_MIN_INTERVAL=2 "$REFRESH" || fail "throttled refresh failed"
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "a throttled request was dropped instead of deferred"
-  [ $(($(date +%s) - start)) -ge 1 ] || fail "a throttled request did not wait out the interval"
-  add_task "$home" t2
-  mkdir "$home/state/.board-refresh.lock"
-  in_home "$home" "$REFRESH" || fail "locked refresh failed"
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "a refresh ran while another held the lock"
-  [ -e "$home/state/.board-refresh.pending" ] || fail "a locked-out request was not left for the lock holder"
-  rmdir "$home/state/.board-refresh.lock"
-  in_home "$home" "$REFRESH" || fail "unlocked refresh failed"
-  [ "$(rebuilt_count "$home")" = 3 ] || fail "the refresh did not run once the lock cleared"
-  pass "the throttle defers a refresh and the lock hands a request on"
-}
-
-# A pass that outlasts the throttle never waits, so nothing else refreshes the
-# lock. Back-to-back passes must still keep it fresh: once it ages past the
-# lock TTL a second refresher reclaims it and both run passes at once.
-test_back_to_back_passes_keep_the_lock_from_a_second_refresher() {
-  local home first
-  home=$(make_home lockheld)
-  build_initial_board "$home"
-  cat > "$home/slow-payload" <<SH
-#!/usr/bin/env bash
-echo "\$PPID" >> "$home/payload-owners"
-n=\$(wc -l < "$home/payload-owners")
-sleep 1
-if [ "\$n" -lt 6 ]; then
-  printf 'task=t%s\nrepo=alpha\nkind=ship\nwindow=x\n' "\$n" > "$home/state/t\$n.meta"
+  run_board "$home" || fail "baseline run failed"
   : > "$home/state/.board-refresh.pending"
-fi
-exec "$ROOT/bin/fm-bearings-board-payload.sh" "\$@"
-SH
-  chmod +x "$home/slow-payload"
-  add_task "$home" t0
-  FM_BOARD_REFRESH_PAYLOAD="$home/slow-payload" FM_BOARD_REFRESH_LOCK_TTL=3 \
-    in_home "$home" "$REFRESH" &
-  first=$!
-  sleep 5
-  add_task "$home" t9
-  FM_BOARD_REFRESH_PAYLOAD="$home/slow-payload" FM_BOARD_REFRESH_LOCK_TTL=3 \
-    in_home "$home" "$REFRESH" || fail "the second refresh failed"
-  wait "$first" || fail "the first refresh failed"
-  [ "$(wc -l < "$home/payload-owners")" -ge 6 ] || fail "the back-to-back passes did not all run"
-  [ "$(sort -u "$home/payload-owners" | wc -l)" = 1 ] \
-    || fail "a second refresher reclaimed a lock its live holder still used"
-  pass "back-to-back passes keep the lock from a second refresher"
+  mkdir "$home/state/.board-refresh.lock"
+  err=$(in_home "$home" "$REFRESH" 2>&1 >/dev/null) && fail "a run went ahead while another held the lock"
+  grep -q 'another board run is under way' <<<"$err" || fail "the refusal does not say why: $err"
+  [ "$(rebuilt_count "$home")" = 1 ] || fail "a refused run rebuilt the board"
+  [ -d "$home/state/.board-refresh.lock" ] || fail "a refused run removed the holder's lock"
+  fm_touch_epoch $(($(date +%s) - 600)) "$home/state/.board-refresh.lock"
+  FM_BOARD_REFRESH_LOCK_TTL=300 run_board "$home" || fail "a run did not reclaim a stale lock"
+  [ "$(rebuilt_count "$home")" = 2 ] || fail "the run that reclaimed the lock did not rebuild"
+  [ ! -e "$home/state/.board-refresh.lock" ] || fail "the run left its lock behind"
+  [ ! -e "$home/state/.board-refresh.pending" ] || fail "a run kept a retired refresh request file"
+  pass "a held lock refuses a second run, and a stale one is reclaimed"
 }
 
-test_a_kick_without_a_board_does_nothing() {
-  local home
-  home=$(make_home kick-no-board)
-  in_home "$home" "$REFRESH" --kick || fail "a kick with no board failed"
-  sleep 0.5
-  [ ! -e "$home/state/.board-refresh.pending" ] || fail "a kick with no board recorded a request"
-  [ ! -e "$home/state/.board-refresh.log" ] || fail "a kick with no board did work"
-  pass "a kick without a board does nothing"
-}
-
-test_a_burst_of_kicks_coalesces_into_one_rebuild() {
-  local home i
-  home=$(make_home burst)
-  build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  for i in 1 2 3 4 5; do
-    add_task "$home" "t$i"
-    in_home "$home" env FM_BOARD_REFRESH_DEBOUNCE=1 "$REFRESH" --kick || fail "kick $i failed"
-  done
-  await_rebuilds "$home" 2 || fail "the kicked refresh did not rebuild the board"
-  sleep 1.5
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "a burst of kicks rebuilt more than once: $(rebuilt_count "$home")"
-  grep -q 't5' "$home/.lavish/bearings-board.data.js" || fail "the coalesced rebuild missed the last change"
-  pass "a burst of kicks coalesces into one rebuild with the latest state"
-}
-
-test_a_wake_append_rebuilds_the_board() {
-  local home
-  home=$(make_home wake-append)
-  build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+# Workers' instructions written before the board went pull only still call
+# --kick-decision; the old watcher and hooks called --kick and --kick-due.
+test_the_old_kick_options_do_nothing() {
+  local home opt
+  home=$(make_home kicks)
   add_task "$home" t1
+  build_initial_board "$home"
+  printf 'needs-decision [at=1]: pick\n' > "$home/state/t1.status"
+  for opt in --kick --kick-due "--kick-decision $home/state/t1.status"; do
+    # shellcheck disable=SC2086 # Split the option from its argument.
+    counted_refresh "$home" $opt || fail "$opt failed"
+  done
+  sleep 0.5
+  assert_equals "0" "$(payload_runs "$home")" "an old kick option took a fleet snapshot"
+  [ ! -e "$home/state/.board-refresh.log" ] || fail "an old kick option did work: $(cat "$home/state/.board-refresh.log")"
+  [ ! -e "$home/state/.board-refresh.pending" ] || fail "an old kick option recorded a request"
+  pass "the old kick options exit at once and do nothing"
+}
+
+# Nothing but the board command rebuilds the board: a wake, a wake drain, a
+# steer, a worker's status line, a captain hold, or a secondmate's change each
+# leave it as it was, and the next run shows them all.
+test_no_fleet_event_rebuilds_the_board() {
+  local home mate
+  [ -n "$TASKS_AXI_BIN" ] || { pass "skip: tasks-axi not found"; return; }
+  home=$(make_hold_home no-event)
+  add_steerable_task "$home" t1
+  build_initial_board "$home"
+  counted_refresh "$home" || fail "baseline run failed"
   # shellcheck disable=SC2016
   in_home "$home" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append signal "signal: t1" "t1"' _ "$ROOT" \
     >/dev/null 2>&1 || fail "the wake append failed"
-  await_rebuilds "$home" 2 || fail "a queued wake did not refresh the open board"
-  pass "a queued wake refreshes the open board"
+  in_home "$home" bash "$ROOT/bin/fm-wake-drain.sh" >/dev/null 2>&1 || true
+  worker_appends "$home" t1 "needs-decision [key=pick-layout]" "Which layout should the board use, grid or list?"
+  steer "$home" t1 "Carry on." || fail "the steer failed"
+  captain "$home" hold board-call --title "Choose the board option" \
+    --reason "Ship the board option?" --repo sample --option yes=Yes --option no=No --no-link >/dev/null || fail "hold failed"
+  mate=$(make_mate_home no-event-mate "$home")
+  # shellcheck disable=SC2016
+  in_home "$mate" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append signal "signal: m1" "m1"' _ "$ROOT" \
+    >/dev/null 2>&1 || fail "the secondmate wake append failed"
+  worker_appends "$mate" m1 "needs-decision [key=mate-pick]" "Which colour should the mate use, red or blue?"
+  sleep 1
+  assert_equals "1" "$(payload_runs "$home")" "a fleet event took a fleet snapshot"
+  assert_equals "1" "$(rebuilt_count "$home")" "a fleet event rebuilt the board"
+  [ ! -e "$mate/.lavish/bearings-board.html" ] || fail "a secondmate event built a board in its own home"
+  ! grep -q 'board-call' "$home/.lavish/bearings-board.data.js" || fail "a hold reached the board with no board run"
+  counted_refresh "$home" || fail "the next run failed"
+  grep -q 'board-call' "$home/.lavish/bearings-board.data.js" || fail "the next run does not show the hold"
+  assert_equals "status.t1.pick-layout" "$(board_call_keys "$home" pick-layout)" "the next run does not show the worker's question"
+  pass "no fleet event rebuilds the board, and the next board run shows them all"
 }
 
-test_an_ended_session_takes_no_pass_and_a_reopen_brings_it_current() {
+test_a_run_reopens_an_ended_session_and_url_reopens_without_a_rebuild() {
   local home
   home=$(make_home ended)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline run failed"
   end_session "$home"
-  : > "$home/lavish-calls"
   add_task "$home" t1
-  counted_refresh "$home" || fail "a refresh of an ended session failed"
-  counted_refresh "$home" || fail "a second refresh of an ended session failed"
-  counted_refresh "$home" --force || fail "a forced refresh of an ended session failed"
-  assert_equals "0" "$(payload_runs "$home")" "a fleet snapshot was taken while nobody can see the board"
-  [ ! -s "$home/lavish-calls" ] || fail "a refresh called Lavish for an ended session: $(cat "$home/lavish-calls")"
-  ! grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "an ended board was rebuilt"
-  assert_equals "1" "$(grep -c 'session is ended' "$home/state/.board-refresh.log")" \
-    "the skip was not logged exactly once"
-  # The captain asks for the board again: the reopened board catches up on its
-  # own, from the refresh the reopen starts.
+  run_board "$home" || fail "a run for an ended session failed: $(tail -3 "$home/state/.board-refresh.log")"
+  [ -s "$home/lavish-open" ] || fail "the run did not reopen the ended session"
+  grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the reopened board misses the change made while it was ended"
+  assert_equals "2" "$(rebuilt_count "$home")" "the run for an ended session did not rebuild"
+  end_session "$home"
+  add_task "$home" t2
   in_home "$home" "$BOARD" url >/dev/null 2>"$home/url.err" || fail "url failed: $(cat "$home/url.err")"
   grep -q 'reopened: yes' "$home/url.err" || fail "url did not reopen the board: $(cat "$home/url.err")"
-  await_rebuilds "$home" 2 || fail "the reopened board was not brought current"
-  grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the reopened board misses the change made while it was ended"
-  pass "an ended session takes no fleet snapshot, and reopening it brings the board current"
-}
-
-test_an_unchanged_fleet_takes_no_snapshot_until_its_live_inputs_age() {
-  local home
-  home=$(make_home unchanged)
-  add_task "$home" t1
-  build_initial_board "$home"
-  counted_refresh "$home" || fail "baseline refresh failed"
-  assert_equals "1" "$(payload_runs "$home")" "the first refresh took no fleet snapshot"
-  counted_refresh "$home" || fail "repeat refresh failed"
-  counted_refresh "$home" || fail "third refresh failed"
-  assert_equals "1" "$(payload_runs "$home")" "an unchanged fleet was snapshotted again"
-  counted_refresh "$home" --force || fail "forced refresh failed"
-  assert_equals "2" "$(payload_runs "$home")" "a forced refresh skipped the snapshot"
-  # Worker liveness, forge state, and the date move with no file write.
-  FM_BOARD_REFRESH_MAX_AGE=0 counted_refresh "$home" || fail "aged refresh failed"
-  assert_equals "3" "$(payload_runs "$home")" "an aged-out signature did not take a fresh snapshot"
-  pass "an unchanged fleet takes no snapshot until its live inputs age out"
-}
-
-test_every_kind_of_input_change_refreshes_the_board() {
-  local home mate runs=1
-  home=$(make_home on-change)
-  mate="$TMP_ROOT/on-change-mate"
-  mkdir -p "$mate/state"
-  printf -- '- mate - A test mate. (home: %s; scope: tests; projects: none; added 2026-11-13)\n' "$mate" \
-    > "$home/data/secondmates.md"
-  add_task "$home" t1
-  build_initial_board "$home"
-  counted_refresh "$home" || fail "baseline refresh failed"
-  assert_equals "1" "$(payload_runs "$home")" "the baseline refresh took no snapshot"
-  after() {  # <what changed>
-    counted_refresh "$home" || fail "refresh after $1 failed"
-    runs=$((runs + 1))
-    assert_equals "$runs" "$(payload_runs "$home")" "$1 did not take a fresh snapshot"
-  }
-  add_task "$home" t2
-  after "a new task"
-  printf 'working [at=%s]: started\n' "$(date +%s)" >> "$home/state/t2.status"
-  after "a status line"
-  rm -f "$home/state/t2.status"
-  after "a removed status"
-  rm -f "$home/state/t1.meta"
-  after "a finished task"
-  printf 'needs-decision [at=%s]: pick a name\n' "$(date +%s)" >> "$mate/state/m1.status"
-  after "a secondmate status line"
-  printf '{"generated":"2026-11-13T00:00:00Z","generated_epoch":1,"endpoints":[{"id":"m1","endpoint":{"observed_at":"2026-11-13T00:00:00Z"}}],"contributions":{"known":1,"valid_until":600}}\n' \
-    > "$mate/state/home-summary.json"
-  after "a new secondmate summary"
-  printf '{"generated_epoch":301,"contributions":{"valid_until":905,"known":1},"endpoints":[{"endpoint":{"observed_at":"2026-11-13T00:05:00Z"},"id":"m1"}],"generated":"2026-11-13T00:05:00Z"}\n' \
-    > "$mate/state/home-summary.json"
-  counted_refresh "$home" || fail "refresh after a restamped summary failed"
-  assert_equals "$runs" "$(payload_runs "$home")" "a secondmate summary that only changed its stamp took a snapshot"
-  pass "a task, status, removal, or secondmate change each refresh the board, and a restamped summary does not"
+  sleep 0.5
+  assert_equals "2" "$(rebuilt_count "$home")" "url rebuilt the board"
+  ! grep -q 't2' "$home/.lavish/bearings-board.data.js" || fail "url rebuilt the board data"
+  pass "a board run reopens an ended session with the current fleet, and url reopens it without a rebuild"
 }
 
 test_lavish_axi_is_found_without_it_on_path_or_retried_later() {
@@ -366,41 +282,10 @@ test_lavish_axi_is_found_without_it_on_path_or_retried_later() {
   PATH="$bare" counted_refresh "$home" && fail "a refresh with no lavish-axi reported success"
   assert_equals "2" "$(payload_runs "$home")" "a fleet snapshot was taken with no way to show it"
   grep -q 'lavish-axi is not on PATH' "$home/state/.board-refresh.log" || fail "the missing lavish-axi was not logged"
-  PATH="$home/lavishbin:$bare" counted_refresh "$home" || fail "the retry failed"
-  assert_equals "3" "$(rebuilt_count "$home")" "the missed refresh was not retried once lavish-axi was back"
+  PATH="$home/lavishbin:$bare" counted_refresh "$home" || fail "the run with lavish-axi back failed"
+  assert_equals "3" "$(rebuilt_count "$home")" "the run with lavish-axi back did not rebuild"
   grep -q 't2' "$home/.lavish/bearings-board.data.js" || fail "the retried board misses the change"
-  pass "lavish-axi is found where an earlier refresh saw it, and a refresh without it is retried later"
-}
-
-# A kick starts its refresher detached, and under load the scheduler may start it
-# only after a running pass has already served the request. That late refresher
-# carries whatever environment the kick had, so it must not file a request of its
-# own and take a snapshot of what moved since. A fake nohup holds the kicked
-# refresher back until the gate opens, which makes that late start certain.
-test_a_kick_a_running_pass_already_served_takes_no_late_snapshot() {
-  local home real i=0
-  home=$(make_home late-kick)
-  build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  real=$(command -v nohup) || fail "nohup not found"
-  cat > "$home/fakebin/nohup" <<SH
-#!/usr/bin/env bash
-while [ ! -e "$home/gate" ] && [ "\$SECONDS" -lt 30 ]; do sleep 0.05; done
-"$real" "\$@"
-: > "$home/late-done"
-SH
-  chmod +x "$home/fakebin/nohup"
-  counted_refresh "$home" --kick || fail "the kick failed"
-  # The running pass serves the kick's request; nothing moved, so no snapshot.
-  counted_refresh "$home" || fail "the refresh serving the kick failed"
-  assert_equals "0" "$(payload_runs "$home")" "an unchanged fleet took a snapshot"
-  [ ! -e "$home/state/.board-refresh.pending" ] || fail "the kick's request was left unserved"
-  add_task "$home" t1
-  : > "$home/gate"
-  while [ ! -e "$home/late-done" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
-  [ -e "$home/late-done" ] || fail "the late refresher never ran"
-  assert_equals "0" "$(payload_runs "$home")" "a late refresher took a snapshot for a request already served"
-  pass "a kick a running pass already served takes no late snapshot"
+  pass "lavish-axi is found where an earlier board run saw it, and a run without it can be run again later"
 }
 
 # A home on the tasks-axi backend, so captain holds go through the real owner.
@@ -421,24 +306,23 @@ captain() {  # <home> <fm-captain-hold args...>
     "$ROOT/bin/fm-captain-hold.sh" "$@"
 }
 
-test_a_captain_hold_and_its_answer_rebuild_the_board() {
+test_a_captain_hold_and_its_answer_show_on_the_next_run() {
   local home decision
   [ -n "$TASKS_AXI_BIN" ] || { pass "skip: tasks-axi not found"; return; }
-  home=$(make_hold_home hold-kick)
+  home=$(make_hold_home hold-run)
   decision="$home/decision.txt"
   printf 'go\n' > "$decision"
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline run failed"
   captain "$home" hold board-call --title "Choose the board option" \
     --reason "Ship the board option?" --repo sample --option yes=Yes --option no=No --no-link >/dev/null || fail "hold failed"
-  await_rebuilds "$home" 2 || fail "a captain hold did not refresh the open board"
+  run_board "$home" || fail "the run after the hold failed"
   grep -q 'board-call' "$home/.lavish/bearings-board.data.js" || fail "the new hold has no card"
   captain "$home" answer board-call --decision-file "$decision" >/dev/null || fail "answer failed"
-  await_rebuilds "$home" 3 || fail "an answer did not refresh the open board"
-  in_home "$home" "$ROOT/bin/fm-bearings-board-payload.sh" > "$home/after.json" || fail "payload failed"
-  assert_equals "0" "$(jq '[(.captains_call[]?, .waiting[]?) | select(.key | test("board-call"))] | length' "$home/after.json")" \
-    "an answered hold stayed on the board"
-  pass "a captain hold and its answer each rebuild the board, and the answered card drops off"
+  assert_equals "2" "$(rebuilt_count "$home")" "a hold or its answer rebuilt the board"
+  run_board "$home" || fail "the run after the answer failed"
+  assert_equals "" "$(board_call_keys "$home" board-call)" "an answered hold stayed on the board"
+  pass "a captain hold and its answer each show on the next board run, and the answered card drops off"
 }
 
 test_every_open_captain_hold_has_exactly_one_board_row() {
@@ -468,26 +352,29 @@ test_every_open_captain_hold_has_exactly_one_board_row() {
   pass "every open captain hold has exactly one board row past the decision cap, a dated one waiting with its date"
 }
 
-test_a_failed_build_is_logged_and_not_retried_until_state_changes() {
+test_a_failed_build_is_logged_and_the_next_run_tries_again() {
   local home
   home=$(make_home failing)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  add_task "$home" t1
+  run_board "$home" || fail "baseline run failed"
+  cp "$home/fakebin/lavish-axi" "$home/lavish-axi.good"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$home/fakebin/lavish-axi"
-  in_home "$home" "$REFRESH" && fail "a refused build reported success"
+  run_board "$home" 2>/dev/null && fail "a refused build reported success"
   grep -q 'board build refused' "$home/state/.board-refresh.log" || fail "the refusal was not logged"
-  in_home "$home" "$REFRESH" || fail "retry of an unchanged fleet failed"
-  assert_equals "1" "$(grep -c 'board build refused' "$home/state/.board-refresh.log")" \
-    "a failed build was retried with no state change"
-  pass "a failed build is logged and not retried until state changes"
+  run_board "$home" 2>/dev/null && fail "a second refused build reported success"
+  assert_equals "2" "$(grep -c 'board build refused' "$home/state/.board-refresh.log")" \
+    "the second run did not try the build again"
+  cp "$home/lavish-axi.good" "$home/fakebin/lavish-axi"
+  run_board "$home" || fail "the run after the fault cleared failed"
+  assert_equals "2" "$(rebuilt_count "$home")" "the run after the fault cleared did not rebuild"
+  pass "a failed build is logged and the next board run tries again"
 }
 
 test_a_refused_payload_is_kept_and_its_reason_logged() {
   local home kept
   home=$(make_home refused-kept)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline refresh failed"
   # The real fleet snapshot plus a card without a type or repo.
   printf '#!/usr/bin/env bash
 "%s" "$@" | jq -c %s
@@ -518,17 +405,6 @@ test_a_refused_payload_is_kept_and_its_reason_logged() {
   pass "a refused payload is kept privately and its reason logged"
 }
 
-test_the_wake_drain_starts_a_refresh_in_the_background() {
-  local home i=0
-  home=$(make_home drain)
-  build_initial_board "$home"
-  add_task "$home" t1
-  in_home "$home" env FM_BOARD_REFRESH_MIN_INTERVAL=0 bash "$ROOT/bin/fm-wake-drain.sh" >/dev/null 2>&1 || true
-  while [ "$i" -lt 100 ] && [ "$(rebuilt_count "$home")" = 0 ]; do i=$((i + 1)); sleep 0.1; done
-  [ "$(rebuilt_count "$home")" -ge 1 ] || fail "a main wake drain did not refresh the open board"
-  pass "a main wake drain refreshes the open board in the background"
-}
-
 card_keys() {  # <payload> <group> <pattern>
   jq -r --arg g "$2" --arg re "$3" '[.[$g][]? | (.key // .id) | select(test($re))] | join(",")' "$1"
 }
@@ -556,7 +432,7 @@ test_a_marked_steer_that_hands_a_decision_to_its_worker_moves_the_card_to_waitin
   captain "$home" hold board-call --title "Choose the board option" \
     --reason "Ship the board option?" --repo sample --option yes=Yes --option no=No --no-link --origin t1 >/dev/null || fail "hold failed"
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline refresh failed"
   sleep 1.1
   steer "$home" t1 "Keep board-call held: the captain decides." --handoff-key board-call || fail "the wait steer failed"
   payload "$home" "$home/wait.json"
@@ -571,7 +447,7 @@ test_a_marked_steer_that_hands_a_decision_to_its_worker_moves_the_card_to_waitin
   assert_equals "board-call" "$(card_keys "$home/unmarked.json" captains_call board-call)" \
     "a steer that only names the decision without the hand-off marker took the card away"
   steer "$home" t1 "Go ahead and ship option two." --handoff-key board-call || fail "the answering steer failed"
-  await_rebuilds "$home" 2 || fail "a steer did not refresh the open board"
+  run_board "$home" || fail "the run after the steer failed"
   grep -q 'With t1 since' "$home/.lavish/bearings-board.data.js" || fail "the open board does not show the handed decision as waiting on t1"
   payload "$home" "$home/handed.json"
   assert_equals "" "$(card_keys "$home/handed.json" captains_call board-call)" "a decision handed to its worker stayed a Captain's Call card"
@@ -591,17 +467,17 @@ test_a_board_reconcile_request_moves_the_card_to_waiting_at_once() {
   captain "$home" hold board-call --title "Choose the board option" \
     --reason "Ship the board option?" --repo sample --option yes=Yes --option no=No --no-link >/dev/null || fail "hold failed"
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline refresh failed"
   sleep 1.1
   captain "$home" bind board-src >/dev/null || fail "bind failed"
   printf 'board-call\n' | captain "$home" reconcile-requests --source-id board-src \
     --source "captured board result" >/dev/null || fail "the reconcile request failed"
-  await_rebuilds "$home" 2 || fail "a reconcile request did not refresh the open board"
+  run_board "$home" || fail "the run after the reconcile request failed"
   grep -q 'Marked out of date on the board' "$home/.lavish/bearings-board.data.js" \
     || fail "the open board does not show the out-of-date decision as waiting"
   payload "$home" "$home/after.json"
   assert_equals "" "$(card_keys "$home/after.json" captains_call board-call)" "a card marked out of date stayed a Captain's Call card"
-  pass "a reconcile request from the board moves the card to waiting and refreshes the open board"
+  pass "a reconcile request from the board moves the card to waiting on the next board run"
 }
 
 test_an_answered_hold_ranked_first_never_returns_as_a_card() {
@@ -640,7 +516,7 @@ test_a_done_task_ranked_first_never_renders_as_a_card() {
   grep -q '^- \[x\] done-call .*(hold: ' "$home/data/backlog.md" \
     || fail "the done task did not keep its hold marker, so this test no longer covers that case"
   in_home "$home" "$PRIO" set done-call other-call >/dev/null || fail "set failed"
-  in_home "$home" "$REFRESH" || fail "the refresh failed"
+  run_board "$home" || fail "the refresh failed"
   payload "$home" "$home/after.json"
   assert_equals "" "$(card_keys "$home/after.json" captains_call done-call)" "a done task ranked first came back as a card"
   assert_equals "" "$(card_keys "$home/after.json" waiting done-call)" "a done task ranked first came back as a waiting row"
@@ -663,30 +539,6 @@ make_mate_home() {  # <name> <parent> [route]
   printf '%s\n' "$mate"
 }
 
-test_a_secondmate_change_refreshes_the_parent_board() {
-  local parent mate remote
-  parent=$(make_home parent)
-  build_initial_board "$parent"
-  in_home "$parent" "$REFRESH" || fail "baseline refresh failed"
-  mate=$(make_mate_home mate "$parent")
-  remote=$(make_mate_home remote-mate "$parent" remote)
-  add_task "$parent" t1
-  in_home "$remote" "$REFRESH" --kick || fail "a remote-route kick failed"
-  sleep 0.5
-  [ "$(rebuilt_count "$parent")" = 1 ] || fail "a remote-route secondmate kick refreshed a local board"
-  [ ! -e "$remote/state/.board-refresh.pending" ] || fail "a kick without a board recorded a request in the secondmate home"
-  in_home "$mate" "$REFRESH" --kick || fail "the secondmate kick failed"
-  await_rebuilds "$parent" 2 || fail "a secondmate kick did not refresh the parent board"
-  grep -q 't1' "$parent/.lavish/bearings-board.data.js" || fail "the forwarded refresh did not read the parent home"
-  [ ! -e "$mate/.lavish/bearings-board.html" ] || fail "the forwarded refresh built a board in the secondmate home"
-  add_task "$parent" t2
-  # shellcheck disable=SC2016
-  in_home "$mate" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append signal "signal: m1" "m1"' _ "$ROOT" \
-    >/dev/null 2>&1 || fail "the secondmate wake append failed"
-  await_rebuilds "$parent" 3 || fail "a secondmate wake did not refresh the parent board"
-  pass "a secondmate kick or wake refreshes the parent board once, and a remote route does not"
-}
-
 # Scaffold a real brief for <task> in <home> and print its status command,
 # filled the way a worker fills it, with <state> and <note> in place.
 worker_status_command() {  # <home> <task> <state> <note>
@@ -703,14 +555,12 @@ worker_status_command() {  # <home> <task> <state> <note>
 }
 
 # Run a worker's filled status command the way a worker does: a plain shell
-# with no FM_HOME or state overrides, only this test's tool stubs and a
-# refresher throttle short enough to wait out.
+# with no FM_HOME or state overrides, only this test's tool stubs.
 worker_appends() {  # <home> <task> <state> <note>
   local cmd
   cmd=$(worker_status_command "$@")
   PATH="$1/fakebin:$PATH" LAVISH_AXI_STATE_DIR="$1/lavish-state" \
     FM_PROCEVENT_CLAIM_ROOT="$1/procevent-claims" \
-    FM_BOARD_REFRESH_MIN_INTERVAL=2 FM_BOARD_REFRESH_DEBOUNCE=0 \
     bash -c "$cmd" || fail "the worker status command failed"
 }
 
@@ -720,84 +570,46 @@ board_call_keys() {  # <home> <pattern>
     | jq -r --arg re "$2" '[.captains_call[]? | (.key // .id) | select(test($re))] | join(",")'
 }
 
-test_a_decision_re_raised_after_its_answer_returns_to_the_board_at_once() {
+test_a_decision_re_raised_after_its_answer_returns_on_the_next_run() {
   local home
   home=$(make_hold_home re-raise)
   add_steerable_task "$home" t1
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline run failed"
   worker_appends "$home" t1 "needs-decision [key=pick-layout]" "Which layout should the board use, grid or list?"
-  await_rebuilds "$home" 2 || fail "a worker's question did not refresh the open board"
+  run_board "$home" || fail "the run after the question failed"
   assert_equals "status.t1.pick-layout" "$(board_call_keys "$home" pick-layout)" "the worker's question is not on Captain's Call"
   steer "$home" t1 "The captain chose the grid layout." --resolve-key pick-layout || fail "the answering steer failed"
-  await_rebuilds "$home" 3 || fail "the answer did not refresh the open board"
+  run_board "$home" || fail "the run after the answer failed"
   assert_equals "" "$(board_call_keys "$home" pick-layout)" "the answered question stayed on Captain's Call"
   sleep 1.1
   worker_appends "$home" t1 "needs-decision [key=pick-layout]" "How many grid columns should the board use, two or three?"
-  await_rebuilds "$home" 4 || fail "a question re-raised seconds after its answer did not refresh the open board"
+  run_board "$home" || fail "the run after the re-raised question failed"
   assert_equals "status.t1.pick-layout" "$(board_call_keys "$home" pick-layout)" \
     "the re-raised question is missing from Captain's Call"
   grep -q 'grid columns' "$home/.lavish/bearings-board.data.js" \
-    || fail "the open board does not show the re-raised question's new text"
-  pass "a decision a worker re-raises seconds after its answer is back on the open board's Captain's Call without a manual kick"
-}
-
-test_a_new_decision_from_a_worker_reaches_the_board_and_other_lines_do_not_kick() {
-  local home parent mate
-  home=$(make_hold_home new-key)
-  add_steerable_task "$home" t1
-  build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  worker_appends "$home" t1 "working" "building the layout"
-  sleep 0.5
-  assert_equals 1 "$(rebuilt_count "$home")" "a working line refreshed the board"
-  [ ! -e "$home/state/.board-refresh.pending" ] || fail "a working line recorded a refresh request"
-  worker_appends "$home" t1 "needs-decision [key=name-pick]" "Which public name should ship, Atlas or Beacon?"
-  await_rebuilds "$home" 2 || fail "a brand-new question did not refresh the open board"
-  assert_equals "status.t1.name-pick" "$(board_call_keys "$home" name-pick)" "the new question is not on Captain's Call"
-  parent=$(make_home new-key-parent)
-  mate=$(make_mate_home new-key-mate "$parent")
-  printf -- '- new-key-mate - A test mate. (home: %s; scope: tests; projects: none; added 2026-11-18)\n' "$mate" \
-    > "$parent/data/secondmates.md"
-  build_initial_board "$parent"
-  counted_refresh "$parent" || fail "baseline parent refresh failed"
-  # The parent shows a mate's decision from the mate's home summary, which the
-  # mate publishes on its own schedule, so the kick's outcome here is a fresh
-  # parent snapshot rather than a card.
-  FM_BOARD_REFRESH_PAYLOAD="$parent/counted-payload" \
-    worker_appends "$mate" m1 "needs-decision [key=mate-pick]" "Which colour should the mate use, red or blue?"
-  for _ in $(seq 1 100); do
-    [ "$(payload_runs "$parent")" -ge 2 ] && [ ! -e "$parent/state/.board-refresh.lock" ] && break
-    sleep 0.1
-  done
-  assert_equals 2 "$(payload_runs "$parent")" "a secondmate worker's question did not refresh the parent board"
-  [ ! -e "$mate/.lavish/bearings-board.html" ] || fail "the secondmate worker's kick built a board in its own home"
-  [ ! -e "$mate/state/.board-refresh.pending" ] || fail "the secondmate worker's kick recorded a request in its own home"
-  pass "a worker's brand-new question refreshes the open board, in its own home or a secondmate's parent, and a working line does not"
+    || fail "the board does not show the re-raised question's new text"
+  pass "a decision a worker re-raises seconds after its answer is back on Captain's Call at the next board run"
 }
 
 test_new_board_code_is_installed_with_an_unchanged_fleet() {
   local home tmpl
   home=$(make_home new-code)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline run failed"
   cp "$home/.lavish/bearings-board.app.js" "$home/old-app.js"
   tmpl="$home/template.html"
   awk '{ print } $0 == "<script>" { print "/* a newer board code */" }' \
     "$ROOT/.agents/skills/bearings/assets/board-template.html" > "$tmpl"
-  FM_BEARINGS_BOARD_TEMPLATE="$tmpl" in_home "$home" "$REFRESH" || fail "refresh with new board code failed"
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "new board code did not rebuild an unchanged fleet's board"
+  FM_BEARINGS_BOARD_TEMPLATE="$tmpl" run_board "$home" || fail "run with new board code failed"
   cmp -s "$home/old-app.js" "$home/.lavish/bearings-board.app.js" \
-    && fail "the rebuild did not install the new board code"
-  FM_BEARINGS_BOARD_TEMPLATE="$tmpl" in_home "$home" "$REFRESH" || fail "repeat refresh failed"
-  [ "$(rebuilt_count "$home")" = 2 ] || fail "unchanged code and fleet rebuilt the board again"
-  pass "new board code is installed on the next refresh even when the fleet has not moved"
+    && fail "the run did not install the new board code"
+  pass "new board code is installed on the next board run even when the fleet has not moved"
 }
 
 # A home that carries its own Firstmate code, as the main home does, has its
-# board built by that code alone. Another code root that asks for a refresh,
-# such as a secondmate on an older or newer release forwarding its kick, must
-# not rewrite the board page with its own template: Lavish reloads the whole
+# board built by that code alone. A board run started from another code root,
+# such as an older or newer checkout, must not rewrite the board page with its own template: Lavish reloads the whole
 # board, and every page frame in it, whenever that file changes.
 make_code_home() {  # <name>
   local home
@@ -812,78 +624,25 @@ make_code_home() {  # <name>
 }
 
 test_a_home_board_is_built_by_its_own_code_whoever_asks() {
-  local parent mate
+  local parent
   parent=$(make_code_home code-parent)
   in_home "$parent" "$parent/bin/fm-bearings-board-payload.sh" > "$parent/payload.json" || fail "payload failed"
   in_home "$parent" "$parent/bin/fm-bearings-board.sh" build "$parent/payload.json" >/dev/null \
     || fail "the board did not build"
   grep -q "this home's own board code" "$parent/.lavish/bearings-board.html" \
     || fail "the fixture board does not carry its home's own markup"
-  in_home "$parent" "$parent/bin/fm-board-refresh.sh" || fail "baseline refresh failed"
+  in_home "$parent" "$parent/bin/fm-board-refresh.sh" >/dev/null || fail "baseline run failed"
   cp "$parent/.lavish/bearings-board.html" "$parent/page-before.html"
   cp "$parent/.lavish/bearings-board.app.js" "$parent/app-before.js"
-  mate=$(make_mate_home code-mate "$parent")
   add_task "$parent" t1
-  in_home "$mate" "$REFRESH" --kick || fail "the secondmate kick failed"
-  await_rebuilds "$parent" 2 || fail "a secondmate kick did not refresh the parent board"
-  grep -q 't1' "$parent/.lavish/bearings-board.data.js" || fail "the forwarded refresh did not read the fleet"
+  run_board "$parent" || fail "a run from another code root failed"
+  assert_equals "2" "$(rebuilt_count "$parent")" "a run from another code root did not rebuild the board"
+  grep -q 't1' "$parent/.lavish/bearings-board.data.js" || fail "the run did not read the fleet"
   cmp -s "$parent/page-before.html" "$parent/.lavish/bearings-board.html" \
-    || fail "a kick from another code root rewrote the board page, which reloads every page in it"
+    || fail "a run from another code root rewrote the board page, which reloads every page in it"
   cmp -s "$parent/app-before.js" "$parent/.lavish/bearings-board.app.js" \
-    || fail "a kick from another code root replaced the board code"
-  add_task "$parent" t2
-  in_home "$parent" "$REFRESH" --force || fail "a direct refresh from another code root failed"
-  await_rebuilds "$parent" 3 || fail "a direct refresh from another code root did not refresh the board"
-  grep -q 't2' "$parent/.lavish/bearings-board.data.js" || fail "the direct refresh did not read the fleet"
-  cmp -s "$parent/page-before.html" "$parent/.lavish/bearings-board.html" \
-    || fail "a refresh run from another code root rewrote the board page"
-  pass "a home's board is built by its own code, whichever code root asks for the refresh"
-}
-
-# An older code root's refresher, as a secondmate on an older release starts by
-# forwarding a kick, holds the home's lock and serves every later request with
-# its own code. Stands in for that loop: it holds the lock between passes until
-# it is stopped.
-start_old_refresher() {  # <old-root> <home> -> pid
-  local pidfile="$2/old-refresher.pid" i=0
-  mkdir -p "$1/bin"
-  cat > "$1/bin/fm-board-refresh.sh" <<'SH'
-#!/usr/bin/env bash
-lock="${FM_STATE_OVERRIDE:-$FM_HOME/state}/.board-refresh.lock"
-mkdir "$lock" || exit 1
-trap 'rmdir "$lock"' EXIT
-printf '%s\n' "$$" > "$OLD_REFRESHER_PIDFILE"
-while :; do touch "$lock"; sleep 1; done
-SH
-  chmod +x "$1/bin/fm-board-refresh.sh"
-  rm -f "$pidfile"
-  ( OLD_REFRESHER_PIDFILE=$pidfile in_home "$2" nohup bash "$1/bin/fm-board-refresh.sh" \
-      >/dev/null 2>&1 </dev/null & )
-  while [ ! -s "$pidfile" ]; do
-    i=$((i + 1)); [ "$i" -lt 50 ] || fail "the old refresher did not start"; sleep 0.1
-  done
-  cat "$pidfile"
-}
-
-test_a_home_replaces_a_refresher_another_code_root_left_running() {
-  local home other old_pid other_pid
-  [ -r "/proc/$$/environ" ] || { echo "skip: no /proc process environments"; return 0; }
-  home=$(make_code_home code-replace)
-  in_home "$home" "$home/bin/fm-bearings-board-payload.sh" > "$home/payload.json" || fail "payload failed"
-  in_home "$home" "$home/bin/fm-bearings-board.sh" build "$home/payload.json" >/dev/null || fail "the board did not build"
-  in_home "$home" "$home/bin/fm-board-refresh.sh" || fail "baseline refresh failed"
-  other=$(make_home code-replace-other)
-  old_pid=$(start_old_refresher "$TMP_ROOT/old-root" "$home")
-  other_pid=$(start_old_refresher "$TMP_ROOT/old-root" "$other")
-  add_task "$home" t1
-  in_home "$home" "$home/bin/fm-board-refresh.sh" --kick || fail "the home kick failed"
-  await_rebuilds "$home" 2 || fail "the home's own code did not take over from the old refresher"
-  grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the new refresher did not read the fleet"
-  kill -0 "$old_pid" 2>/dev/null && fail "the old code root's refresher for this home is still running"
-  kill -0 "$other_pid" 2>/dev/null || fail "a refresher for another home was stopped"
-  [ -d "$other/state/.board-refresh.lock" ] || fail "another home's refresher lost its lock"
-  kill "$other_pid" 2>/dev/null
-  pass "a home's own code replaces a refresher another code root left running for it, and no other"
+    || fail "a run from another code root replaced the board code"
+  pass "a home's board is built by its own code, whichever code root runs the board command"
 }
 
 # The captain reads the board while away instead of chat, so an active away
@@ -892,11 +651,11 @@ test_the_board_rebuilds_during_an_active_away_window() {
   local home rc=0
   home=$(make_home away)
   build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
+  run_board "$home" || fail "baseline refresh failed"
   printf 'mode=away\n' > "$home/state/.afk"
   printf 'entered_epoch=1\n' > "$home/state/.afk-contract"
   add_task "$home" t1
-  in_home "$home" "$REFRESH" || fail "the refresh failed during an active away window: $(tail -3 "$home/state/.board-refresh.log")"
+  run_board "$home" || fail "the refresh failed during an active away window: $(tail -3 "$home/state/.board-refresh.log")"
   [ "$(rebuilt_count "$home")" = 2 ] || fail "the board was not rebuilt during an active away window"
   grep -q 't1' "$home/.lavish/bearings-board.data.js" || fail "the board built during the away window misses the new task"
   in_home "$home" "$ROOT/bin/fm-bearings-snapshot.sh" --json >/dev/null 2>&1 || rc=$?
@@ -933,7 +692,7 @@ SH
 notify_refresh() {  # <home> -> the refresh exit status
   local home=$1
   FM_BOARD_REFRESH_PAYLOAD="$home/flaky-payload" FM_BOARD_REFRESH_SEND="$home/send-stub" \
-    in_home "$home" "$REFRESH" --force
+    in_home "$home" "$REFRESH" >/dev/null
 }
 
 sends() {  # <home>
@@ -1078,8 +837,8 @@ test_a_net_call_change_after_the_window_sends_one_message_with_only_the_net_keys
   pass "a net Captain's Call change after the window sends one message naming only the net keys"
 }
 
-# A change that waits for the window must still go out when no later rebuild
-# comes: a pass that skips because nothing moved still sends it.
+# A change that waits for the window must still go out on a later board run,
+# even one whose fleet has not moved since.
 test_a_pending_call_change_survives_until_the_window_passes() {
   local home msg
   home=$(make_notify_home calls-pending 1)
@@ -1090,11 +849,8 @@ test_a_pending_call_change_survives_until_the_window_passes() {
   notify_refresh "$home" || fail "the rebuild inside the window failed"
   assert_equals "1" "$(sends "$home")" "a change inside the window was sent at once"
   age_last_call_send "$home"
-  FM_BOARD_REFRESH_PAYLOAD="$home/flaky-payload" FM_BOARD_REFRESH_SEND="$home/send-stub" \
-    in_home "$home" "$REFRESH" || fail "the unforced pass failed"
-  tail -n 1 "$home/state/.board-refresh.log" | grep -q 'skipped:' \
-    || fail "the unforced pass did not skip: $(tail -3 "$home/state/.board-refresh.log")"
-  assert_equals "2" "$(sends "$home")" "the change waiting for the window was lost on a skipped pass"
+  notify_refresh "$home" || fail "the run after the window failed"
+  assert_equals "2" "$(sends "$home")" "the change waiting for the window was lost"
   msg=$(last_send "$home")
   grep -qx 'Joined: call-b' <<<"$msg" || fail "the waiting change does not name the key that joined: $msg"
   grep -qx 'Left: none' <<<"$msg" || fail "the waiting change names keys that left: $msg"
@@ -1351,12 +1107,8 @@ test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor(
     <<<"$data" >/dev/null || fail "the published verdict did not reach the board's cards to fix: $(jq -c '{cards_to_fix, cards_to_fix_note}' <<<"$data")"
   [ ! -e "$home/state/.wake-queue" ] || fail "the refresh queued a firstmate wake: $(cat "$home/state/.wake-queue")"
   if compgen -G "$home/state/*.status" >/dev/null; then fail "the refresh appended a status: $(ls "$home/state"/*.status)"; fi
-  FM_BOARD_REFRESH_PAYLOAD="$home/flaky-payload" FM_BOARD_REFRESH_SEND="$home/send-stub" \
-    in_home "$home" "$REFRESH" || fail "the second refresh failed"
-  assert_equals "2" "$(verdicts_calls "$home")" "the second refresh did not run the verdicts command again"
-  assert_equals "1" "$(rebuilt_count "$home")" "republishing the same verdicts with a fresh as_of rebuilt the board"
-  grep -q 'skipped: no input changed since the last pass' "$home/state/.board-refresh.log" \
-    || fail "republishing the same verdicts did not take the unchanged-input skip: $(tail -3 "$home/state/.board-refresh.log")"
+  notify_refresh "$home" || fail "the second run failed"
+  assert_equals "2" "$(verdicts_calls "$home")" "the second run did not run the verdicts command again"
   [ ! -e "$home/full-runs" ] || fail "a later refresh ran the full bearings run"
   pass "a configured verdicts command publishes current Broken verdicts with no editor, records no answers and signals nothing"
 }
@@ -1439,120 +1191,56 @@ reap_watcher() {  # <pid> <state-dir>
   FM_HOME="$(dirname "$2")" FM_STATE_OVERRIDE="$2" "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
 }
 
-# The stall a usage limit caused: every event the watcher saw was absorbed, so
-# no wake was queued, nobody drained a queue, and no agent turn ran, while the
-# live inputs moved. The watcher's own poll must still bring the board current.
-test_a_live_input_change_rebuilds_the_board_with_no_event_or_agent_turn() {
-  local home pid before i
+# The board is pull only: the watcher's poll never rebuilds it, however long it
+# runs and whatever moves, and the next board run shows what moved.
+test_the_watcher_never_rebuilds_the_board() {
+  local home pid i
   home=$(make_home live-idle)
   add_task "$home" t1
   printf 'first\n' > "$home/live-probe"
   live_payload "$home"
   build_initial_board "$home"
-  FM_BOARD_REFRESH_PAYLOAD="$home/live-payload" in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  assert_equals "1" "$(rebuilt_count "$home")" "the baseline refresh did not rebuild"
+  FM_BOARD_REFRESH_PAYLOAD="$home/live-payload" run_board "$home" || fail "baseline run failed"
   fm_test_track_watcher_state "$home/state"
-  FM_BOARD_REFRESH_PAYLOAD="$home/live-payload" FM_BOARD_REFRESH_MAX_AGE=2 \
+  FM_BOARD_REFRESH_PAYLOAD="$home/live-payload" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     in_home "$home" "$ROOT/bin/fm-watch.sh" > "$home/watch.out" 2>&1 &
   pid=$!
   i=0
   while [ ! -e "$home/state/.last-watcher-beat" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
   [ -e "$home/state/.last-watcher-beat" ] || { reap_watcher "$pid" "$home/state"; fail "the watcher never polled: $(cat "$home/watch.out")"; }
-  # Let the watcher's startup settle: its first home summary publication may
-  # kick a pass of its own.
-  sleep 4
-  i=0
-  while { [ -e "$home/state/.board-refresh.lock" ] || [ -e "$home/state/.board-refresh.pending" ]; } && [ "$i" -lt 200 ]; do
-    sleep 0.1; i=$((i + 1))
-  done
-  before=$(rebuilt_count "$home")
   printf 'second\n' > "$home/live-probe"
-  i=0
-  while [ "$(rebuilt_count "$home")" -le "$before" ] && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+  add_task "$home" t2
+  sleep 4
   kill -0 "$pid" 2>/dev/null || { reap_watcher "$pid" "$home/state"; fail "the watcher exited: $(cat "$home/watch.out")"; }
   reap_watcher "$pid" "$home/state"
-  [ ! -s "$home/state/.wake-queue" ] || fail "the test fleet queued a wake, so an event could have kicked the refresher: $(cat "$home/state/.wake-queue")"
-  [ "$(rebuilt_count "$home")" -gt "$before" ] \
-    || fail "a live input changed with no event and the board was never rebuilt: $(cat "$home/state/.board-refresh.log")"
+  assert_equals "1" "$(rebuilt_count "$home")" "the watcher rebuilt the board: $(cat "$home/state/.board-refresh.log")"
+  FM_BOARD_REFRESH_PAYLOAD="$home/live-payload" run_board "$home" || fail "the next run failed"
   grep -q '"live_probe":"second"' "$home/.lavish/bearings-board.data.js" \
-    || fail "the rebuilt board does not show the changed live input"
-  pass "a live input change rebuilds the board with no event and no agent turn"
-}
-
-# Every pass leaves a log line saying whether it built or why it skipped, and a
-# skip that repeats keeps one line with its latest time and count.
-test_every_skipped_pass_is_logged_and_repeats_collapse() {
-  local home log
-  home=$(make_home skip-log)
-  add_task "$home" t1
-  build_initial_board "$home"
-  log="$home/state/.board-refresh.log"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  in_home "$home" "$REFRESH" || fail "repeat refresh failed"
-  tail -n 1 "$log" | grep -q ' skipped: no input changed since the last pass$' \
-    || fail "an unchanged-input skip left no log line: $(cat "$log")"
-  FM_BOARD_REFRESH_MAX_AGE=0 in_home "$home" "$REFRESH" || fail "aged refresh failed"
-  tail -n 1 "$log" | grep -q ' skipped: the board data has not changed$' \
-    || fail "an unchanged-data skip left no log line: $(cat "$log")"
-  FM_BOARD_REFRESH_MAX_AGE=0 in_home "$home" "$REFRESH" || fail "second aged refresh failed"
-  FM_BOARD_REFRESH_MAX_AGE=0 in_home "$home" "$REFRESH" || fail "third aged refresh failed"
-  assert_equals "1" "$(grep -c 'the board data has not changed' "$log")" "a repeated skip was logged twice"
-  tail -n 1 "$log" | grep -Eq ' skipped: the board data has not changed \(repeated 3 times since [0-9T:-]+Z\)$' \
-    || fail "a repeated skip did not carry its count: $(cat "$log")"
-  pass "every skipped pass is logged and a repeated skip collapses into one line"
-}
-
-# The watcher's timer kick is a no-op until a pass is due.
-test_a_due_kick_waits_for_the_last_look_to_age() {
-  local home
-  home=$(make_home kick-due)
-  in_home "$home" "$REFRESH" --kick-due || fail "a due kick with no board failed"
-  [ ! -e "$home/state/.board-refresh.pending" ] || fail "a due kick with no board recorded a request"
-  add_task "$home" t1
-  build_initial_board "$home"
-  in_home "$home" "$REFRESH" || fail "baseline refresh failed"
-  in_home "$home" "$REFRESH" --kick-due || fail "an early due kick failed"
-  [ ! -e "$home/state/.board-refresh.pending" ] || fail "a due kick right after a pass recorded a request"
-  FM_BOARD_REFRESH_MAX_AGE=0 in_home "$home" "$REFRESH" --kick-due || fail "a due kick failed"
-  local i=0
-  while ! tail -n 1 "$home/state/.board-refresh.log" | grep -q 'the board data has not changed' && [ "$i" -lt 100 ]; do
-    sleep 0.1; i=$((i + 1))
-  done
-  tail -n 1 "$home/state/.board-refresh.log" | grep -q 'the board data has not changed' \
-    || fail "a due kick did not take a pass: $(cat "$home/state/.board-refresh.log")"
-  pass "a due kick waits until the last look has aged"
+    || fail "the next run does not show the changed live input"
+  pass "the watcher never rebuilds the board, and the next board run shows what moved"
 }
 
 fm_test_run \
-  test_a_home_without_a_board_is_left_alone \
-  test_the_board_is_rebuilt_only_when_fleet_state_changes \
+  test_a_run_builds_the_board_and_prints_where_it_is \
+  test_every_run_rebuilds_the_board_with_the_current_fleet \
   test_a_priority_change_rebuilds_the_board \
-  test_the_throttle_defers_a_refresh_and_the_lock_hands_it_on \
-  test_back_to_back_passes_keep_the_lock_from_a_second_refresher \
-  test_a_failed_build_is_logged_and_not_retried_until_state_changes \
-  test_a_refused_payload_is_kept_and_its_reason_logged \
-  test_the_wake_drain_starts_a_refresh_in_the_background \
-  test_a_kick_without_a_board_does_nothing \
-  test_a_burst_of_kicks_coalesces_into_one_rebuild \
-  test_a_wake_append_rebuilds_the_board \
-  test_an_ended_session_takes_no_pass_and_a_reopen_brings_it_current \
-  test_an_unchanged_fleet_takes_no_snapshot_until_its_live_inputs_age \
-  test_every_kind_of_input_change_refreshes_the_board \
+  test_a_held_lock_refuses_a_second_run_and_a_stale_one_is_reclaimed \
+  test_the_old_kick_options_do_nothing \
+  test_no_fleet_event_rebuilds_the_board \
+  test_a_run_reopens_an_ended_session_and_url_reopens_without_a_rebuild \
   test_lavish_axi_is_found_without_it_on_path_or_retried_later \
-  test_a_kick_a_running_pass_already_served_takes_no_late_snapshot \
-  test_a_captain_hold_and_its_answer_rebuild_the_board \
+  test_a_captain_hold_and_its_answer_show_on_the_next_run \
   test_every_open_captain_hold_has_exactly_one_board_row \
+  test_a_failed_build_is_logged_and_the_next_run_tries_again \
+  test_a_refused_payload_is_kept_and_its_reason_logged \
   test_a_marked_steer_that_hands_a_decision_to_its_worker_moves_the_card_to_waiting \
   test_a_board_reconcile_request_moves_the_card_to_waiting_at_once \
   test_an_answered_hold_ranked_first_never_returns_as_a_card \
   test_a_done_task_ranked_first_never_renders_as_a_card \
-  test_a_secondmate_change_refreshes_the_parent_board \
-  test_a_decision_re_raised_after_its_answer_returns_to_the_board_at_once \
-  test_a_new_decision_from_a_worker_reaches_the_board_and_other_lines_do_not_kick \
+  test_a_decision_re_raised_after_its_answer_returns_on_the_next_run \
   test_new_board_code_is_installed_with_an_unchanged_fleet \
   test_a_home_board_is_built_by_its_own_code_whoever_asks \
-  test_a_home_replaces_a_refresher_another_code_root_left_running \
   test_the_board_rebuilds_during_an_active_away_window \
   test_a_failure_episode_tells_board_keeper_once \
   test_no_notice_without_a_board_keeper_route \
@@ -1571,6 +1259,4 @@ fm_test_run \
   test_a_failing_verdicts_command_never_fails_the_refresh_and_logs_once \
   test_no_call_change_message_without_a_board_keeper_route \
   test_a_failing_call_change_send_never_fails_the_rebuild \
-  test_every_skipped_pass_is_logged_and_repeats_collapse \
-  test_a_due_kick_waits_for_the_last_look_to_age \
-  test_a_live_input_change_rebuilds_the_board_with_no_event_or_agent_turn
+  test_the_watcher_never_rebuilds_the_board

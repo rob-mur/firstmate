@@ -145,7 +145,6 @@ run_board() {  # <home> <args...>
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     LAVISH_FAKE_STATE="$home/lavish-state" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
-    FM_BEARINGS_BOARD_REFRESH="${FM_BEARINGS_BOARD_REFRESH:-true}" \
     FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY="${FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY:-0}" \
     "$BOARD" "$@"
 }
@@ -167,7 +166,7 @@ run_page() {  # <home> <fm-board-page args...>
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     LAVISH_FAKE_STATE="$home/lavish-state" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
-    FM_BOARD_PAGE_REFRESH=true "$ROOT/bin/fm-board-page.sh" "$@"
+    "$ROOT/bin/fm-board-page.sh" "$@"
 }
 
 run_decisions() {  # <home> <command args...>
@@ -674,7 +673,7 @@ test_build_refuses_another_code_roots_template_in_a_home_with_its_own_code() {
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     LAVISH_FAKE_STATE="$home/lavish-state" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
-    FM_BEARINGS_BOARD_REFRESH=true "$home/bin/fm-bearings-board.sh" build "$data" >/dev/null \
+    "$home/bin/fm-bearings-board.sh" build "$data" >/dev/null \
     || fail "the home's own code did not build its board"
   grep -q "this home's own board code" "$board" || fail "the fixture board does not carry its home's own markup"
   cp "$board" "$home/page-before.html"
@@ -821,7 +820,7 @@ test_a_markdown_page_registered_through_open_is_served_as_page_md() {
   dir=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-board-page.sh" dir understand-md) || fail "dir failed"
   printf '# Understand\n' > "$dir/page.md"
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-board-page.sh" open understand-md --title "Understand" >/dev/null \
     || fail "open refused a markdown-only page"
   run_board "$home" build "$data" >/dev/null || fail "a board with a registered markdown page did not build"
@@ -1129,7 +1128,7 @@ test_url_prints_only_the_live_link_without_a_browser() {
   run_board "$home" build "$data" >/dev/null || fail "the first build failed"
   rm -f "$home/lavish-state/browser-allowed"
   cp "$board" "$home/board-before"
-  out=$(FM_BEARINGS_BOARD_REFRESH="touch $home/refresh-kicked" run_board "$home" url 2>"$home/url.err") \
+  out=$(run_board "$home" url 2>"$home/url.err") \
     || fail "url failed on a live board: $(cat "$home/url.err")"
   err=$(cat "$home/url.err")
   [ "$out" = "http://127.0.0.1:4387/session/0123456789abcdef" ] \
@@ -1137,7 +1136,6 @@ test_url_prints_only_the_live_link_without_a_browser() {
   case "$err" in *reopened*) fail "url reported a reopen for a live board: $err" ;; esac
   [ ! -e "$home/lavish-state/browser-allowed" ] || fail "url let Lavish open a browser"
   cmp -s "$board" "$home/board-before" || fail "url rebuilt the board instead of only serving it"
-  [ ! -e "$home/refresh-kicked" ] || fail "url started a refresh for a board that was already live"
   sid=$(run_lavish_source_id "$home" "$board")
   [ "$(run_procevent "$home" list | awk -v id="$sid" 'NR > 1 && $1 == id { print $3 }')" = live ] \
     || fail "url left the live board without a listener"
@@ -1163,14 +1161,15 @@ test_url_reopens_a_board_the_captain_ended() {
   sleep 0.5
   rm -f "$home/lavish-state/poll-trigger"
   end_session_as_captain "$home"
-  out=$(FM_BEARINGS_BOARD_REFRESH="touch $home/refresh-kicked" run_board "$home" url 2>"$home/url.err") \
+  cp "$board" "$home/board-before"
+  out=$(run_board "$home" url 2>"$home/url.err") \
     || fail "url refused a recoverable ended board: $(cat "$home/url.err")"
   err=$(cat "$home/url.err")
   [ "$out" = "http://127.0.0.1:4387/session/0123456789abcdef" ] \
     || fail "url did not print the reopened board link: $out"
   assert_contains "$err" "reopened: yes" "url did not report the reopen: $err"
   [ -s "$home/lavish-state/open" ] || fail "url printed a link while the session stayed ended"
-  [ -e "$home/refresh-kicked" ] || fail "url did not start a refresh to bring the reopened board current"
+  cmp -s "$board" "$home/board-before" || fail "url rebuilt the reopened board; the board command does that"
   [ "$(sed -n '2p' "$claim")" != "$old_pid" ] || [ "$(sed -n '3p' "$claim")" != "$old_token" ] \
     || fail "url kept the pre-reopen source generation"
   [ "$(run_procevent "$home" list | awk -v id="$sid" 'NR > 1 && $1 == id { print $3 }')" = live ] \
@@ -2728,7 +2727,7 @@ test_a_linked_page_token_leaves_the_card_text() {
     dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir "$id") \
       || fail "the page folder was not given"
     printf '<html></html>\n' > "$dir/page.html"
-    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       "$ROOT/bin/fm-board-page.sh" open "$id" --title "Page $id" >/dev/null \
       || fail "the page $id did not open"
   done
@@ -2765,11 +2764,11 @@ test_a_page_its_task_status_names_links_the_hold_card() {
     dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir "$id") \
       || fail "the page folder was not given"
     printf '<html></html>\n' > "$dir/page.html"
-    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       "$ROOT/bin/fm-board-page.sh" open "$id" --title "Understand: MR !${id#understand-mr}" >/dev/null \
       || fail "the page $id did not open"
   done
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-board-page.sh" end understand-mr900 >/dev/null 2>&1 || fail "the page understand-mr900 did not end"
   printf 'needs-decision [key=post-821] [at=1795400000]: understand page ready: page:understand-mr821 (8 why-questions)\n' \
     > "$home/state/aegis-821-review.status"
@@ -2811,7 +2810,7 @@ test_a_page_about_a_task_links_its_card_and_context_in_place() {
   dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir cd-697-698-grill) \
     || fail "the page folder was not given"
   printf '<html></html>\n' > "$dir/page.html"
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-board-page.sh" open cd-697-698-grill --title "CD grill" --task cd-grill >/dev/null \
     || fail "the page did not open with a task"
   jq '.captains_call += [
@@ -2849,7 +2848,7 @@ test_a_card_that_names_a_page_title_links_that_page() {
   dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir architecture-887) \
     || fail "the page folder was not given"
   printf '<html></html>\n' > "$dir/page.html"
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     "$ROOT/bin/fm-board-page.sh" open architecture-887 --title "Architecture: MR 887 net-only claims" >/dev/null \
     || fail "the page did not open"
   jq '.captains_call += [

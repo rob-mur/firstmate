@@ -7,8 +7,8 @@
 #   written to <record-file> (only when that changes). When it is not, the
 #   directory recorded there earlier is appended to PATH and exported, if it
 #   still holds an executable lavish-axi. Returns 1 when neither finds it.
-#   The home's record file is state/.board-refresh.lavish-dir: a detached board
-#   refresh or an agent shell can inherit a PATH without the tool.
+#   The home's record file is state/.board-refresh.lavish-dir: an agent shell
+#   can inherit a PATH without the tool.
 
 fm_lavish_reachable() {  # <record-file>
   local record=$1 found dir

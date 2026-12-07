@@ -35,8 +35,8 @@
 #          no page by that id is registered, and exit 3 when this home has no
 #          board and no parent board to use (below). The folder need not hold
 #          its entry file yet; a caller that needs the page checks for it there.
-# open     Register the page and ask the board to refresh, which lists it and
-#          shows it in place. Refused while the folder has no page.html and no
+# open     Register the page; the next board run (bin/fm-board-refresh.sh, which
+#          the captain starts) lists it and shows it in place. Refused while the folder has no page.html and no
 #          regular, non-symlink page.md (the board's own entry rule), because
 #          the board loads the page as soon as the captain opens it. Prints the
 #          folder like dir. Opening an already registered page keeps its folder
@@ -93,12 +93,11 @@
 #          cycle.
 # reply    Post <text> to the board's Lavish chat, prefixed with the page title,
 #          through `lavish-axi reply`; it never opens a tab. A caller whose
-#          PATH lacks lavish-axi uses the directory a board refresh recorded
+#          PATH lacks lavish-axi uses the directory a board run recorded
 #          (bin/fm-lavish-path-lib.sh); with neither it exits 1 naming the
 #          missing tool. A reply Lavish refuses exits 1 with Lavish's own error,
 #          code, and suggested recovery on stderr.
-# end      Mark the page ended; the board removes it on its next refresh, which
-#          end requests at once. The page's folder and answers are kept. Ending
+# end      Mark the page ended; the next board run removes it. The page's folder and answers are kept. Ending
 #          a page never ends the board or any other page.
 # list     Print `<page-id><TAB><live|ended><TAB><title>` for every registered page.
 # install  Write a `fm-board-page` command into <dir> (default
@@ -148,10 +147,10 @@
 # Each command then runs with the code of the home whose board it serves: when
 # that home carries its own bin/fm-board-page.sh and it is not this file, this
 # script runs that one in its place, so the parent's own relay goes beside the
-# page and the parent's own refresh runs.
+# page.
 #
-# FM_BOARD_PAGE_REFRESH overrides the refresh command (tests only); the default
-# is a detached `bin/fm-board-refresh.sh --force`. FM_BOARD_PAGE_CREW_STATE
+# No command rebuilds the board: it is pull only, and changes only when the
+# captain runs the board command again. FM_BOARD_PAGE_CREW_STATE
 # overrides the task-state reader route asks (tests only); the default is
 # bin/fm-crew-state.sh.
 set -u
@@ -167,8 +166,7 @@ RELAY="$SCRIPT_DIR/../.agents/skills/bearings/assets/lavish-relay.js"
 
 # A secondmate home has no board, so its pages go on the board of the parent
 # home it is bound to over a local route (bin/fm-secondmate-parent-lib.sh), the
-# board that shows its decisions. Every command then works on that home, and
-# the refresh it asks for runs there too.
+# board that shows its decisions. Every command then works on that home.
 if [ ! -f "$BOARD" ] && [ -f "$FM_HOME/.fm-secondmate-parent" ]; then
   # shellcheck source=bin/fm-secondmate-parent-lib.sh
   if . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh" 2>/dev/null \
@@ -209,14 +207,6 @@ write_json() {  # <path> <jq-filter> [jq args...] - atomic rewrite of a record
     jq -n "$@" "$filter" >"$tmp"
   fi || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$path"
-}
-
-refresh_board() {
-  if [ -n "${FM_BOARD_PAGE_REFRESH:-}" ]; then
-    $FM_BOARD_PAGE_REFRESH >/dev/null 2>&1 </dev/null || true
-    return 0
-  fi
-  ( nohup "$SCRIPT_DIR/fm-board-refresh.sh" --force >/dev/null 2>&1 </dev/null & ) 2>/dev/null || true
 }
 
 set_state() {  # <page-id> <live|ended>
@@ -283,7 +273,6 @@ cmd_open() {
     --arg id "$id" --arg title "$title" --arg task "$task" --arg now "$(date -u +%FT%TZ)" \
     --argjson rep "$(jq -nc '$ARGS.positional' --args ${replaces[@]+"${replaces[@]}"})" \
     || die "cannot record page $id"
-  refresh_board
   printf '%s\n' "$dir"
 }
 
@@ -340,7 +329,7 @@ cmd_reply() {
   # shellcheck source=bin/fm-lavish-path-lib.sh
   . "$SCRIPT_DIR/fm-lavish-path-lib.sh"
   fm_lavish_reachable "$STATE/.board-refresh.lavish-dir" \
-    || die "cannot reply to page $id: lavish-axi is not on PATH and no board refresh recorded where it is; add its directory to PATH (\`npm prefix -g\`/bin) and run the reply again"
+    || die "cannot reply to page $id: lavish-axi is not on PATH and no board run recorded where it is; add its directory to PATH (\`npm prefix -g\`/bin) and run the reply again"
   out=$(lavish-axi reply "$BOARD" --agent-reply "$title: $text" 2>&1) \
     || die "Lavish did not accept the reply for page $id:
 $out"
@@ -351,7 +340,6 @@ cmd_end() {
   need_id "$id"
   [ -f "$(record "$id")" ] || die "no registered page: $id"
   set_state "$id" ended || die "cannot end page $id"
-  refresh_board
 }
 
 cmd_list() {
@@ -453,12 +441,12 @@ live_pages() {
 }
 
 cmd_route() {
-  local line kind page key tag rc=0 changed=0 tmp p
+  local line kind page key tag rc=0 tmp p
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
     IFS=$US read -r kind page key tag <<<"$(line_fields "$line")"
     if [ "$kind" = app_ended ]; then
-      for p in $(live_pages); do set_state "$p" ended && changed=1; done
+      for p in $(live_pages); do set_state "$p" ended; done
       continue
     fi
     if [ "$kind" != action ] || ! valid_id "$page" || [ ! -f "$(record "$page")" ]; then
@@ -467,7 +455,7 @@ cmd_route() {
       continue
     fi
     if [ "$tag" = page-end ]; then
-      [ "$(field "$page" state)" = ended ] || { set_state "$page" ended && changed=1; }
+      [ "$(field "$page" state)" = ended ] || set_state "$page" ended
       continue
     fi
     [[ "$key" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { printf 'fm-board-page: bad action key: %s\n' "$line" >&2; rc=1; continue; }
@@ -481,7 +469,6 @@ cmd_route() {
       rc=1
     fi
   done
-  [ "$changed" -eq 0 ] || refresh_board
   return "$rc"
 }
 

@@ -42,10 +42,9 @@
 #            Every dropped card is named on stderr as a `dropped-landed-card:`
 #            line, so a rebuild states what it removed instead of quietly
 #            shrinking Captain's Call.
-#            --no-reopen is the automatic refresh's form
-#            (bin/fm-board-refresh.sh): the board data is still rewritten, but
-#            a session the captain ended is left ended and the build refuses
-#            instead of reopening it, because reopening opens a browser tab
+#            With --no-reopen the board data is still rewritten, but a session
+#            the captain ended is left ended and the build refuses instead of
+#            reopening it, for a caller that must never open a browser tab
 #            nobody asked for.
 # path       Print the stable board path for this home.
 # url        Print the board's current Lavish session URL as the only stdout
@@ -53,16 +52,15 @@
 #            (prove the session live, reopen it if it ended, bind, arm, prove a
 #            listener) runs against the already-built board, without rebuilding
 #            it and with LAVISH_AXI_NO_OPEN=1 so no browser is ever opened.
-#            Prints `reopened: yes` on stderr when it had to reopen, and then
-#            starts an automatic refresh (bin/fm-board-refresh.sh --kick), so a
-#            board left behind while its session was ended catches up in place
-#            rather than by a reload. Refuses when no board has been built in
-#            this home yet.
+#            Prints `reopened: yes` on stderr when it had to reopen. The board is
+#            shown as last built; only the board command
+#            (bin/fm-board-refresh.sh) rebuilds it. Refuses when no board has
+#            been built in this home yet.
 # ended      Exit 0 only when Lavish's own saved state names this home's board
 #            and every session it records for it has ended; exit 1 otherwise.
 #            It reads $LAVISH_AXI_STATE_DIR/state.json (default
-#            ~/.lavish-axi/state.json) and never calls the Lavish server, so the
-#            automatic refresh can ask it before every pass. A missing,
+#            ~/.lavish-axi/state.json) and never calls the Lavish server, so it
+#            costs nothing to ask. A missing,
 #            unreadable, or unfamiliar state file, or no record of the board,
 #            answers not ended, so the refresh keeps working if Lavish changes
 #            that file. Verified against lavish-axi 0.1.96, whose session
@@ -331,7 +329,6 @@
 # authors `pages`; the validator refuses one that does.
 #
 # FM_BEARINGS_BOARD_TEMPLATE overrides the shipped template path (tests only).
-# FM_BEARINGS_BOARD_REFRESH replaces the refresh command `url` starts after a reopen (tests only).
 # FM_BEARINGS_BOARD_LAVISH_RETRY_DELAY sets the pause in seconds between Lavish session attempts (default 1; see A LAVISH SESSION STEP SURVIVES AN INTERMITTENT FAILURE).
 set -eu
 
@@ -1354,13 +1351,6 @@ command_url() {
   case "$out" in
     *"session: reopened"*)
       printf 'reopened: yes\n' >&2
-      # The automatic refresh skips passes while the session is ended, so the
-      # reopened board's data catches up now; the open page patches it in place.
-      if [ -n "${FM_BEARINGS_BOARD_REFRESH:-}" ]; then
-        $FM_BEARINGS_BOARD_REFRESH >/dev/null 2>&1 </dev/null || true
-      else
-        "$SCRIPT_DIR/fm-board-refresh.sh" --kick >/dev/null 2>&1 </dev/null || true
-      fi
       ;;
   esac
   printf '%s\n' "$url"
