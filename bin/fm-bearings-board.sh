@@ -562,7 +562,7 @@ payload_errors() {  # <data.json>
         req("prs_live"; type == "boolean"),
         (("captains_call", "underway", "landed", "charted") as $f | req($f; type == "array")),
         (("waiting", "open_mrs") as $f | opt($f; type == "array")),
-        (("charted_more", "charted_warning_more") as $f | opt($f; count)),
+        (("charted_more", "charted_warning_more", "open_mrs_more") as $f | opt($f; count)),
         rule(has("pages") | not; "field \"pages\", which only build may write")]
         | select(length > 0) | "payload: \(join("; "))"),
       section("captains_call"; call_item),

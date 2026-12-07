@@ -198,6 +198,9 @@
 #                      including any `waiting on <author>` it opens with, passes
 #                      through verbatim. The section is absent when the snapshot has
 #                      no open_mrs (not requested, or GitLab unavailable).
+#   open_mrs_total  -> open_mrs_more, with open_mrs: how many qualifying MRs the
+#                      snapshot's row cap left out (0 when none), so the board
+#                      says so rather than dropping them silently.
 #
 # Copy overlay (--copy): a JSON object whose optional maps are keyed by the row
 # key or id they refine, so a missing entry leaves the deterministic default.
@@ -1190,5 +1193,7 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
       charted: $charted }
     + (if $gates_cut != null then {charted_more: (($gates_cut.m | tonumber) - ($gates_cut.n | tonumber))} else {} end)
     + (if ($snap.open_mrs | type) == "array"
-       then {open_mrs: [$snap.open_mrs[] | {key, repo, title, url, state}]} else {} end)
+       then {open_mrs: [$snap.open_mrs[] | {key, repo, title, url, state}],
+             open_mrs_more: ([(($snap.open_mrs_total | numbers) // 0) - ($snap.open_mrs | length), 0] | max)}
+       else {} end)
 ' || fail "could not build the payload"

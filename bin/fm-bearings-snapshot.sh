@@ -32,7 +32,8 @@
 # `merge_requests?scope=all&state=opened&reviewer_id=<id>` - plus one detail, one
 # approvals and one reviewers read for every MR it lists, at most
 # FM_BEARINGS_MR_DETAIL_PARALLEL MRs at a time, each call bounded by
-# FM_BEARINGS_MR_TIMEOUT seconds; at most FM_BEARINGS_MRS rows are kept.
+# FM_BEARINGS_MR_TIMEOUT seconds; at most FM_BEARINGS_MRS rows (40) are kept, and
+# open_mrs_total counts every qualifying MR so a cut list says how many it left out.
 # Someone else's MR the captain has already reviewed, requested changes on or
 # approved waits on its author, so its state line opens with `waiting on <author>
 # (you reviewed|you requested changes|you approved)`; an unreviewed (first or
@@ -198,7 +199,7 @@ FM_BEARINGS_UNHEALTHY=${FM_BEARINGS_UNHEALTHY:-20}
 FM_BEARINGS_PR_REPOS=${FM_BEARINGS_PR_REPOS:-10}
 FM_BEARINGS_PR_LIMIT=${FM_BEARINGS_PR_LIMIT:-20}
 FM_BEARINGS_PR_TIMEOUT=${FM_BEARINGS_PR_TIMEOUT:-20}
-FM_BEARINGS_MRS=${FM_BEARINGS_MRS:-20}
+FM_BEARINGS_MRS=${FM_BEARINGS_MRS:-40}
 FM_BEARINGS_MR_DETAIL_PARALLEL=${FM_BEARINGS_MR_DETAIL_PARALLEL:-10}
 FM_BEARINGS_MR_PROJECT_MAX=${FM_BEARINGS_MR_PROJECT_MAX:-20}
 FM_BEARINGS_MR_TIMEOUT=${FM_BEARINGS_MR_TIMEOUT:-10}
@@ -278,7 +279,8 @@ Opt-in surfaces: --fields bodies|paths|actions|endpoints|gate-text
   --all-decisions (all open decisions and captain holds in the bounded snapshot),
   --all-secondmates, --all-landed, --all-reports, --all-queued, --all-recorded-prs,
   --all-unhealthy, --all-pr-repos, --include-prs (adds candidate_prs),
-  --include-mrs (adds open_mrs{key,repo,title,url,state,updated}: every open GitLab
+  --include-mrs (adds open_mrs{key,repo,title,url,state,updated} and open_mrs_total,
+  the count before the row cap: every open GitLab
   MR the captain authored, Draft included, and those awaiting their review that no
   decision, queued, landed or contribution row, nor the underway row of the task that
   records it, shows by URL or full reference; the mrs: line says whether they were
@@ -288,7 +290,7 @@ Raise FM_BEARINGS_PR_LIMIT to expand per-repository open-PR results.
   FM_BEARINGS_MR_TIMEOUT seconds per glab call (10), FM_BEARINGS_MR_DETAIL_PARALLEL
   listed MRs read in detail at a time (10; every listed MR is read),
   FM_BEARINGS_MR_PROJECT_MAX projects checked for archiving (20),
-  FM_BEARINGS_MRS rows kept (20).
+  FM_BEARINGS_MRS rows kept (40).
 EOF
 }
 
@@ -1395,6 +1397,7 @@ MODEL=$(printf '%s' "$MODEL" | jq --slurpfile evs "$HANDOFF_EVIDENCE" '
 # so on the mrs line, and writes one line to stderr; it never fails the snapshot.
 MR_STATUS='not_requested (run: /bearings include MRs)'
 OPEN_MRS=null
+mr_total=0
 if [ "$INCLUDE_MRS" = 1 ]; then
   mr_unavailable() { MR_STATUS="unavailable ($1)"; echo "fm-bearings-snapshot: GitLab MRs unavailable ($1)" >&2; }
   glab_bounded() { fm_run_timed "$FM_BEARINGS_MR_TIMEOUT" env GLAB_NO_PROMPT=1 GLAB_CHECK_UPDATE=false glab "$@" </dev/null; }
@@ -1552,11 +1555,12 @@ fi
 open_mrs_file=$(mktemp "${TMPDIR:-/tmp}/fm-bearings-open-mrs.XXXXXX")
 printf '%s' "$OPEN_MRS" > "$open_mrs_file"
 MODEL=$(printf '%s' "$MODEL" | jq --arg mrs "$MR_STATUS" --slurpfile open_mrs_f "$open_mrs_file" \
-  --argjson include_mrs "$INCLUDE_MRS" --argjson cap "$FM_BEARINGS_MRS" '
+  --argjson include_mrs "$INCLUDE_MRS" --argjson mr_total "$mr_total" '
   $open_mrs_f[0] as $open_mrs
   | .omitted as $om
   | del(.omitted) + {mrs:$mrs}
-  + (if $open_mrs == null then {} else {open_mrs:$open_mrs} end)
+  + (if $open_mrs == null then {} else {open_mrs:$open_mrs,
+       open_mrs_total:([$mr_total, ($open_mrs | length)] | max)} end)
   + {omitted: ($om + (if $include_mrs == 1 then [] else [{surface:"captain'"'"'s open GitLab MRs", reveal:"--include-mrs"}] end))}') \
   || { rm -f "$open_mrs_file"; echo "fm-bearings-snapshot: MR projection failed" >&2; exit 1; }
 rm -f "$open_mrs_file"

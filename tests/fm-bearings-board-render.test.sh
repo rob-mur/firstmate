@@ -1492,7 +1492,39 @@ test_open_mrs_render_as_information_rows_with_their_full_url() {
   pass "open MRs no task covers render as information rows with their full URL"
 }
 
+# A list the snapshot's row cap cut ends with one row that says how many MRs
+# it left out, so none goes missing without a word; an uncut list has no such row.
+test_open_mrs_cut_by_the_row_cap_say_how_many_are_left_out() {
+  local home out data url
+  home=$(make_home openmrs-cut)
+  build_call_board "$home" '["k1"]'
+  data="$home/payload.json"
+  url="https://gitlab.example.com/grp/app/aegis/-/merge_requests/880"
+  jq --arg url "$url" '.open_mrs = [{key:"mr-42-880", repo:"aegis", title:"Bump the dependencies", url:$url,
+        state:"mergeable, CI passing, 0 approvals, threads resolved, last activity 2026-07-11"}]
+      | .open_mrs_more = 3' "$data" > "$data.new" && mv "$data.new" "$data"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
+    "$BOARD" build "$data" >/dev/null || fail "the board with a cut open-MR list did not build"
+  out=$(node "$HARNESS" "$home/.lavish/bearings-board.html") || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '
+    .error == "" and .open_mrs.shown
+      and (.open_mrs.rows | length) == 2
+      and (.open_mrs.rows[1].text | contains("Showing 1 of 4 open MRs") and contains("3 more not listed here"))
+      and .open_mrs.rows[1].links == []
+  ' >/dev/null || fail "a cut open-MR list did not say how many it left out: $out"
+  jq '.open_mrs_more = 0' "$data" > "$data.new" && mv "$data.new" "$data"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
+    "$BOARD" build "$data" >/dev/null || fail "the board with an uncut open-MR list did not build"
+  out=$(node "$HARNESS" "$home/.lavish/bearings-board.html") || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '(.open_mrs.rows | length) == 1 and (.open_mrs.rows[0].text | contains("Showing") | not)' \
+    >/dev/null || fail "an uncut open-MR list carried a cut row: $out"
+  pass "an open-MR list cut by the row cap says how many MRs it left out"
+}
+
 test_open_mrs_render_as_information_rows_with_their_full_url
+test_open_mrs_cut_by_the_row_cap_say_how_many_are_left_out
 
 # The header brand returns to the board's home view in place from every view:
 # the cards, a shown page, and full screen. Home is the priority list whenever a
