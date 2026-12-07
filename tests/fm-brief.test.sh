@@ -1376,6 +1376,37 @@ ROWS
   pass "fm-brief.sh: scout Lavish hosting follows the bootstrap lavish-axi floor"
 }
 
+# A ship worker that builds an HTML page for the captain (the MR 944 review
+# page) is told to put it on the board for its own task and to name it as
+# page:<id>, never by its file; without a compatible Lavish there is no board
+# and the brief does not offer it.
+test_ship_brief_puts_a_captain_page_on_the_board_for_its_task() {
+  local base case_dir fakebin brief version n=0
+  base=$(fm_test_base_path_sans "${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}" lavish-axi)
+  for version in 0.2.0 absent; do
+    n=$((n + 1))
+    case_dir="$TMP_ROOT/ship-page-$n"
+    mkdir -p "$case_dir/home/data"
+    fakebin=$(fm_fakebin "$case_dir")
+    [ "$version" = absent ] || fm_fake_version_tool "$fakebin" lavish-axi FM_FAKE_LAVISH_AXI_VERSION "$version"
+    PATH="$fakebin:$base" FM_HOME="$case_dir/home" \
+      "$ROOT/bin/fm-brief.sh" ship-page alpha --mode local-only >/dev/null \
+      || fail "$version: ship scaffold failed"
+    brief="$case_dir/home/data/ship-page/brief.md"
+    if [ "$version" = absent ]; then
+      assert_no_grep "fm-board-page.sh" "$brief" "absent lavish-axi: ship brief offered the board"
+    else
+      assert_grep "FM_HOME='$case_dir/home' '$ROOT/bin/fm-board-page.sh' dir <page-id>" "$brief" \
+        "ship brief did not put a captain page on the board"
+      assert_grep "'$ROOT/bin/fm-board-page.sh' open <page-id> --title <title> --task ship-page" "$brief" \
+        "ship brief did not open the page for its own task"
+      assert_grep 'as `page:<page-id>`, never by its file path' "$brief" \
+        "ship brief did not name the page as page:<id>"
+    fi
+  done
+  pass "fm-brief.sh: a ship brief puts a captain page on the board for its task when Lavish is compatible"
+}
+
 # Scout and secondmate paths still scaffold well-formed briefs.
 test_scout_and_secondmate_scaffold() {
   local brief
@@ -2069,6 +2100,7 @@ test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold
 test_scout_lavish_line_follows_presentation_floor
+test_ship_brief_puts_a_captain_page_on_the_board_for_its_task
 test_inbox_take_command_is_rendered_and_runs
 test_workers_wait_without_spending_turns
 test_wait_no_turns_absent_keeps_the_previous_brief

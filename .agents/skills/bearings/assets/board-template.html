@@ -1938,6 +1938,38 @@ button.bb-decision__link { background: none; border: 0; padding: 0; text-align: 
     }
   });
   syncPages(data.pages);
+  /* A deep link opens one board page in place: fm-bearings-board.sh url --page
+     prints the board address with ?page=<id>. Lavish serves the board in a
+     frame of that address and keeps the query, so the board reads it from
+     the frame's referrer; #page=<id> on the board's own address works too.
+     The page opens once, as soon as the board has it, and later refreshes
+     leave the captain's own tab choice alone. */
+  function linkedPage() {
+    var found = null;
+    [function () { return window.location.hash; },
+     function () { return window.location.search; },
+     function () { return document.referrer ? new URL(document.referrer).search : ""; }]
+      .forEach(function (read) {
+        if (found) return;
+        var text = "";
+        try { text = String(read() || ""); } catch (e) { return; }
+        var m = /(?:^|[?#&])page=([a-z0-9][a-z0-9-]{0,63})(?:&|$)/.exec(text);
+        if (m) found = m[1];
+      });
+    return found;
+  }
+  var deepPage = linkedPage();
+  function openDeepPage() {
+    if (!deepPage || !pageById[deepPage]) return;
+    var id = deepPage;
+    deepPage = null;
+    showPage(id);
+  }
+  openDeepPage();
+  window.addEventListener("hashchange", function () {
+    deepPage = linkedPage();
+    openDeepPage();
+  });
   mergePageDrafts(jsonLoad(PAGE_DRAFTS_KEY, false));
   savePageDrafts();
 
@@ -1960,6 +1992,7 @@ button.bb-decision__link { background: none; border: 0; padding: 0; text-align: 
     renderWaiting();
     renderOpenMrs();
     syncPages(data.pages);
+    openDeepPage();
     Object.keys(cardByKey).forEach(function (k) {
       if (callKeySet[k]) return;
       var rec = cardByKey[k];

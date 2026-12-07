@@ -474,6 +474,36 @@ test_a_registered_page_link_opens_in_the_board() {
   pass "a card link to a registered page opens that page in the board, never a Lavish url"
 }
 
+# A deep link opens one registered page in place. Lavish frames the board at
+# the session address and keeps its query, so ?page=<id> reaches the board as
+# the referrer; #page=<id> on the board's own address works the same way. An id
+# the board does not have leaves the board on its home view.
+test_a_deep_link_opens_its_page_in_the_board() {
+  local home board session out
+  home=$(make_home page-deep-link)
+  register_page "$home" understand-mr-944 "Understand MR 944" >/dev/null
+  register_page "$home" mr-review-mr944 "Review MR 944" >/dev/null
+  render_card_links "$home" '[]' >/dev/null
+  board="$home/.lavish/bearings-board.html"
+  session="http://127.0.0.1:4387/session/0123456789abcdef"
+  out=$(node "$HARNESS" "$board") || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '.error == "" and .page.title == ""' >/dev/null \
+    || fail "the board opened a page with no deep link: $out"
+  out=$(BOARD_REFERRER="$session?page=mr-review-mr944" node "$HARNESS" "$board") \
+    || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '.error == "" and .page.shown and .page.title == "Review MR 944"' >/dev/null \
+    || fail "a ?page= deep link did not open its page in the board: $out"
+  out=$(BOARD_HASH="#page=understand-mr-944" node "$HARNESS" "$board") \
+    || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '.error == "" and .page.shown and .page.title == "Understand MR 944"' >/dev/null \
+    || fail "a #page= deep link did not open its page in the board: $out"
+  out=$(BOARD_REFERRER="$session?page=not-on-board" node "$HARNESS" "$board") \
+    || fail "the board could not be rendered"
+  printf '%s' "$out" | jq -e '.error == "" and .page.title == ""' >/dev/null \
+    || fail "a deep link to a page the board does not have opened something: $out"
+  pass "a deep link to a registered page opens it in the board, and an unknown id does nothing"
+}
+
 # A Lavish page link whose page the board does not have says so in plain words.
 test_an_unregistered_page_link_says_it_is_not_in_the_board() {
   local home out
@@ -796,6 +826,7 @@ test_a_rebuild_keeps_in_progress_answers_and_drops_only_departed_cards
 test_every_card_type_renders_its_links
 test_every_card_link_opens_in_annotate_mode
 test_a_registered_page_link_opens_in_the_board
+test_a_deep_link_opens_its_page_in_the_board
 test_an_unregistered_page_link_says_it_is_not_in_the_board
 test_an_ended_session_link_opens_the_page_that_replaces_it
 test_a_page_backed_decision_is_answered_on_the_board_when_its_page_is_not_there

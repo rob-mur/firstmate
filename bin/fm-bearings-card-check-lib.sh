@@ -145,7 +145,12 @@
 # `names <url>, already merged|closed, and asks to review or merge it`
 # (from the link states fm_bearings_card_link_states printed) and/or
 # `stale page (...)` (from the page states fm_bearings_card_page_states
-# printed, merged into the same object), joined by `; `.
+# printed, merged into the same object) and/or `HTML page linked as a file
+# (...)` (a `{path}` link to an .html or .htm file: the board cannot open it
+# and no comment on it reaches a worker, so the card must link the registered
+# board page instead) and/or `HTML page linked by URL (...)` (the same for a
+# `{url}` link to a page file: a file:// .html or .htm url, or an http(s) url
+# to a page.html or into a .lavish/pages/ folder), joined by `; `.
 #
 # fm_bearings_unrecommended_cards <data.json>: print one `<key>: no
 # recommendation (...)` line per Captain's Call decision card that offers two
@@ -266,6 +271,13 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | select(has("off_board") | not)
     | ([ .links[]?.page | strings | select($states["page:" + .] == "stale")
          | "stale page (\(.) was not rebuilt after its worker last reported: rebuild it)" ] | unique) as $stale
+    | ([ .links[]?.path | strings | select(test("[.]html?$"; "i"))
+         | "HTML page linked as a file (\(.) opens nowhere and no comment on it reaches a worker: put it on the board with fm-board-page.sh dir/open <page-id> --task <task> and link page:<page-id>)" ]
+       + [ .links[]?.url | strings
+           | select(test("^file://[^?#]*[.]html?(?:[?#].*)?$"; "i")
+               or test("^https?://[^/?#]+/(?:[^?#]*/)?(?:[.]lavish/pages/[^?#]*|page[.]html?)(?:[?#].*)?$"; "i"))
+           | "HTML page linked by URL (\(.) is the file, not its board page, so no comment on it reaches a worker: put it on the board with fm-board-page.sh dir/open <page-id> --task <task> and link page:<page-id>)" ]
+       | unique) as $file_page
     | (((.options | length) == 0)
        and any(.links[]?; has("page")
                or ((.url // "") | test("^http://dev-1\\.tailf848b0\\.ts\\.net:4387(?:[/?#]|$)")))) as $page_backed
@@ -276,7 +288,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
     | (([.question, .decide] | map(text) | map(select(length > 0)))[0] // (.title | text)) as $heading
     | ($heading | test("^(?:[A-Za-z0-9._-]+: )?Captain call from (?:fleet supervision|[A-Za-z0-9._/-]+)$")) as $default_head
     | "question heading (the heading is only the default \"\($heading)\", which names no decision: re-hold with a --title that names it, or ask the question first in the reason)" as $default_head_problem
-    | select(($page_backed | not) or ($stale | length) > 0 or $default_head)
+    | select(($page_backed | not) or ($stale | length) > 0 or ($file_page | length) > 0 or $default_head)
     | .key as $key
     | ([.question, .decide] | map(text) | map(select(length > 0))) as $prompts
     | (.from_status == true) as $raised
@@ -378,7 +390,7 @@ fm_bearings_undecided_cards() {  # <data.json> [<link-states.json>]
         ($dups[] | "duplicate link (\(.) is listed more than once: keep one)"),
         $over[] ]
     | if $page_backed then (if $default_head then ["missing " + $default_head_problem] else [] end) else . end
-    | . + $stale
+    | . + $stale + $file_page
     | select(length > 0)
     | "\($key): \(join("; "))"
   ' "$1"

@@ -1032,6 +1032,19 @@ case "$MODE" in
 2. Run \`no-mistakes doctor\`; if it reports the repo is not initialized here, run \`no-mistakes init\`."
     ;;
 esac
+# An HTML page a ship worker builds for the captain (a review page from
+# mr-review-page, an explainer) reaches the captain only as a board page opened
+# for this task, so the captain's comments come back to this worker; a file
+# path on a card opens nowhere (bin/fm-bearings-card-check-lib.sh refuses it).
+SHIP_PAGE_SECTION=""
+if "$SCRIPT_DIR/fm-bootstrap.sh" lavish-compatible >/dev/null 2>&1; then
+  BOARD_PAGE="FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-board-page.sh")"
+  SHIP_PAGE_SECTION="# Pages for the captain
+If you build an HTML page for the captain to review or comment on (a review page such as mr-review-page makes, an explainer), put it on the captain's board, never hand over its file: run \`$BOARD_PAGE dir <page-id>\` and write the page in the folder it prints, run \`$BOARD_PAGE open <page-id> --title <title> --task $ID\` so the captain's comments reach you, and take them with \`$BOARD_PAGE wait <page-id>\`.
+Name it in your status lines as \`page:<page-id>\`, never by its file path: the board links that token to the page, but it cannot open a file and holds back a card that links one.
+
+"
+fi
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 
@@ -1084,7 +1097,7 @@ $SHARED_NO_CD_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
-# Project memory
+$SHIP_PAGE_SECTION# Project memory
 A project's \`AGENTS.md\` or \`CLAUDE.md\` is loaded into every agent session in that project, so edit it only to correct information that is factually wrong - including information your own change made wrong - and never to add knowledge because it is missing.
 A correction edits only the wrong text: do not run \`$FM_ROOT/bin/fm-ensure-agents-md.sh\`, create either file, or add sections, headings, or pointers alongside it.
 

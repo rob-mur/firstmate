@@ -13,7 +13,7 @@
 # Usage:
 #   fm-bearings-board.sh build [--no-reopen] <data.json>
 #   fm-bearings-board.sh path
-#   fm-bearings-board.sh url
+#   fm-bearings-board.sh url [--page <page-id>]
 #   fm-bearings-board.sh ended
 #   fm-bearings-board.sh broken-verdicts
 #
@@ -56,6 +56,12 @@
 #            shown as last built; only the board command
 #            (bin/fm-board-refresh.sh) rebuilds it. Refuses when no board has
 #            been built in this home yet.
+#            --page <page-id> prints instead the deep link to one board page:
+#            the session URL with ?page=<page-id> added, which opens the board
+#            with that page shown in place, so the captain's comments on it
+#            reach its worker. Lavish keeps the query when it frames the board,
+#            and the board reads it from there. Refuses a page the built board
+#            does not carry (register it with fm-board-page.sh open first).
 # ended      Exit 0 only when Lavish's own saved state names this home's board
 #            and every session it records for it has ended; exit 1 otherwise.
 #            It reads $LAVISH_AXI_STATE_DIR/state.json (default
@@ -251,7 +257,11 @@
 # whole word, or names the page title whole when that title is 12 characters
 # or more ("Architecture page: board tab 'Architecture: MR 887 net-only
 # claims'"), gains a `{page, label}` link to it, and a Waiting or Charted row
-# matched the same way gains `context.page` ({id, title}). A card whose task's
+# matched the same way gains `context.page` ({id, title}). A `context.report`
+# that is a file in the folder of a live page ($FM_HOME/.lavish/pages/<id>/...) is
+# that page: the item gains `context.page` for it in place of the file path,
+# so an HTML page a worker reported by its path opens on the board where the
+# comments of the captain reach that worker. A card whose task's
 # own status log (state/<task>.status) names the page as `page:<id>` links it
 # too when its text speaks of a "<word> page" whose word (4 letters or more)
 # is a word of the page id or title ("open on the understand page" for
@@ -887,8 +897,15 @@ attach_page_links() {  # <pages-json>
       [ pages_for($c)[] | . as $p
         | select((answered_since($c; $p) | not)
                  or any(texts($c); names($p.id) or names_title($p.title))) ];
+    # A context report that is a file in a live page folder is that page.
+    def report_page:
+      ((.context.report // null) | if type == "string"
+        then (capture("/[.]lavish/pages/(?<id>[a-z0-9][a-z0-9-]{0,63})/[^/]+$").id // null) else null end) as $id
+      | ([$pages[] | select($id != null and .id == $id)][0] // null) as $p
+      | if $p != null then .context.page = {id: $p.id, title: $p.title} | del(.context.report) else . end;
     .captains_call |= map(
-      . as $c
+      report_page
+      | . as $c
       | [ card_pages($c)[] | {page: .id, label: .title} ] as $auto
       | if ($auto | length) == 0 then .
         else .links = ( [ (.links // [])[] | select(has("page")) ] + $auto + [ (.links // [])[] | select(has("page") | not) ]
@@ -896,8 +913,9 @@ attach_page_links() {  # <pages-json>
                           reduce .[] as $l ([]; ($l | link_key) as $k
                                                 | if any(.[]; link_key == $k) then . else . + [$l] end)
                         | .[:24] ) end)
-    | def with_page: . as $r | (pages_for($r)[0] // null) as $p
-        | if $p != null and has("context") then .context.page = {id: $p.id, title: $p.title} else . end;
+    | def with_page: report_page | . as $r | (pages_for($r)[0] // null) as $p
+        | if $p != null and has("context") and (.context.page == null)
+          then .context.page = {id: $p.id, title: $p.title} else . end;
       (if has("waiting") then .waiting |= map(with_page) else . end)
     | .charted |= map(with_page)'
 }
@@ -1339,10 +1357,21 @@ lavish_listed_url() {  # <canonical-board-path>
 }
 
 command_url() {
-  local board out url
-  [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+  local board out url page="" data
+  case "$#:${1:-}" in
+    0:) ;;
+    2:--page) page=$2 ;;
+    *) usage >&2; exit 2 ;;
+  esac
   board=$(board_path)
   [ -f "$board" ] || fail "no board has been built in this home yet: $board (run /bearings lavish first)"
+  if [ -n "$page" ]; then
+    [[ "$page" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || fail "not a board page id: $page"
+    data=$(head -n 1 "$(board_data_path "$board")" 2>/dev/null) || data=""
+    data=${data#"$DATA_PREFIX"}
+    printf '%s' "${data%;}" | jq -e --arg id "$page" 'any(.pages[]?; .id == $id)' >/dev/null 2>&1 \
+      || fail "page $page is not on the board: open it with fm-board-page.sh open $page --title <title> --task <task>, then ask again"
+  fi
   # Asking for the link is the captain asking for the board, so an ended
   # session is reopened here exactly as build would; no browser is ever opened.
   out=$(LAVISH_AXI_NO_OPEN=1 serve_board "$board" 1) || exit 1
@@ -1353,6 +1382,12 @@ command_url() {
       printf 'reopened: yes\n' >&2
       ;;
   esac
+  if [ -n "$page" ]; then
+    case "$url" in
+      *\?*) url="$url&page=$page" ;;
+      *) url="$url?page=$page" ;;
+    esac
+  fi
   printf '%s\n' "$url"
 }
 

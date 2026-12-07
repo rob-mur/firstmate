@@ -2706,6 +2706,20 @@ test_equals_options_and_trailing_links_and_paths_leave_the_about() {
   pass "equals options and trailing links and paths leave the about"
 }
 
+# The MR 944 line: a ship worker reported its review page by the file the
+# page skill wrote into the board page folder. That path is the board page:
+# the card links page:<id> (which opens in place and routes comments to the
+# worker), never the bare file; an ordinary file path stays a file link.
+MR944_LINE="needs-decision [key=mr944-review] [at=1796650612]: Will you review MR 944 on its review page and leave comments there? (a, recommended) reviewed, no comments. (b) I left comments. /home/rob/repos/firstmate/.lavish/pages/mr-review-mr944/page.html /home/rob/repos/firstmate/data/app-5648/notes.md"
+
+test_a_board_page_file_path_becomes_a_page_link() {
+  local card
+  card=$(real_line_card mr944-page app-5648-ralph "$MR944_LINE")
+  assert_equals '[{"page":"mr-review-mr944","label":"mr-review-mr944"},{"path":"/home/rob/repos/firstmate/data/app-5648/notes.md","label":"notes.md"}]' \
+    "$(jq -c '[.links[] | select(has("page") or has("path"))]' <<<"$card")" "mr944: page-folder path links the page"
+  pass "a path into a board page folder becomes a page:<id> link and other paths stay file links"
+}
+
 # The cd-930-members-key-2 line: an apply guard sentence follows a shell command
 # whose quoted argument ends on a sentence end.
 CD930_LINE=$(cat <<'EOF'
@@ -3133,6 +3147,7 @@ fm_test_run \
   test_a_url_in_a_hold_question_leaves_it_cleanly \
   test_a_reason_ending_on_a_youtrack_link_keeps_it_as_a_link \
   test_equals_options_and_trailing_links_and_paths_leave_the_about \
+  test_a_board_page_file_path_becomes_a_page_link \
   test_an_apply_guard_after_a_quoted_shell_command_stays_in_the_about \
   test_a_quoted_question_mark_does_not_cut_the_question \
   test_option_x_colon_marks_are_the_card_options \

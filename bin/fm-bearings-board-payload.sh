@@ -493,8 +493,13 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
   # is the card links, not its prose: trailing_cited cuts it from the text,
   # its URLs become links as any other, and each path becomes a `{path, label}`
   # link labelled by its file name and note ("youtrack-changes.md (Round 5)"),
-  # after the web links. An "Evidence: <path>" tail links whatever file it
-  # names (".../calls.md" as well as ".../report.md"), in any home.
+  # after the web links. A path to a file in the folder of a board page
+  # (".../.lavish/pages/<id>/page.html") is that page, not a file: it becomes a
+  # `{page: <id>, label}` link labelled by the page id, which build opens in
+  # place when the page is live (bin/fm-bearings-board.sh, A PAGE LINK OPENS IN
+  # PLACE), so every comment the captain leaves on it reaches its worker.
+  # An "Evidence: <path>" tail links whatever file it names
+  # (".../calls.md" as well as ".../report.md"), in any home.
   # A URL holding a placeholder ("https://host/v1/clientIds/<CLIENT_ID>:x") is
   # an address to fill in, not a link: it stays whole in the text and the part
   # before the placeholder never becomes a link.
@@ -552,7 +557,9 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
       | if $o == null then []
         else [ .[$o:] | match(cited_item; "g") | (.captures | map({(.name): .string}) | add)
                | select(.path != null)
-               | {path, label: ((.path | split("/") | last) + (if (.note // "") != "" then " (" + .note + ")" else "" end))} ]
+               | (.path | capture("/[.]lavish/pages/(?<id>[a-z0-9][a-z0-9-]{0,63})/[^/]+$").id // null) as $page
+               | if $page != null then {page: $page, label: $page}
+                 else {path, label: ((.path | split("/") | last) + (if (.note // "") != "" then " (" + .note + ")" else "" end))} end ]
         end;
   # A status decision row (source "status") carries the asking task or home as its
   # title; the card title says what the question is instead.
@@ -885,7 +892,7 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
                 | reduce .[] as $l ([]; if any(.[]; .url == $l.url) then . else . + [$l] end)
                 | . + ( [ ($d.reason_full // $d.reason), (($d.twins // [])[] | (.reason_full // .reason)) ]
                         | map(nz(null) | select(. != null) | clean_reason | cited_paths[])
-                        | reduce .[] as $l ([]; if any(.[]; .path == $l.path) then . else . + [$l] end) )
+                        | reduce .[] as $l ([]; if any(.[]; link_key == ($l | link_key)) then . else . + [$l] end) )
                 | .[:24]
                 | reduce .[] as $l ([];
                     ([.[] | select(.label == $l.label or (.label | startswith($l.label + " (")))] | length) as $n

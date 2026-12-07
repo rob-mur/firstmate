@@ -1201,6 +1201,37 @@ test_url_reopens_a_board_the_captain_ended() {
   pass "url reopens a board the captain ended and re-arms its answers"
 }
 
+# url --page prints the deep link that opens one board page in place, and
+# refuses an id the built board does not carry rather than print a dead link.
+test_url_page_prints_the_deep_link_to_a_board_page() {
+  local home data dir out rc
+  home=$(make_home url-page)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  run_board "$home" build "$data" >/dev/null 2>&1 || fail "the first build failed"
+  dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir mr-review-mr944) \
+    || fail "the page folder was not given"
+  printf '<html></html>\n' > "$dir/page.html"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+    "$ROOT/bin/fm-board-page.sh" open mr-review-mr944 --title "MR 944 review" --task app-5648 >/dev/null \
+    || fail "the review page did not open"
+  run_board "$home" build "$data" >/dev/null 2>&1 || fail "the build with the page failed"
+  out=$(run_board "$home" url --page mr-review-mr944 2>"$home/url.err") \
+    || fail "url --page refused a page on the board: $(cat "$home/url.err")"
+  [ "$out" = "http://127.0.0.1:4387/session/0123456789abcdef?page=mr-review-mr944" ] \
+    || fail "url --page did not print the board link with the page: $out"
+  set +e
+  out=$(run_board "$home" url --page not-on-board 2>&1); rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "url --page printed a link to a page the board does not have: $out"
+  assert_contains "$out" "page not-on-board is not on the board" "the refusal did not say why: $out"
+  set +e
+  out=$(run_board "$home" url --page 'Bad/Id' 2>&1); rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "url --page accepted a malformed page id: $out"
+  pass "url --page prints the deep link to a board page and refuses one the board lacks"
+}
+
 test_url_refuses_when_the_board_stays_ended() {
   local home data rc out
   home=$(make_home url-dead)
@@ -2860,6 +2891,66 @@ test_a_page_about_a_task_links_its_card_and_context_in_place() {
   pass "a live page about a task links its card and its Waiting and Charted context in place"
 }
 
+# The MR 944 review page: a worker reported its HTML review page by the file
+# it wrote into a board page folder, and a card or row took that file as its
+# report. A context report naming a file in a live page folder is that page,
+# so the row opens the page in place; a card linking an HTML file by its path
+# is held back with the fix, because the file opens nowhere and no comment on
+# it reaches a worker. A markdown file link stays a plain file link.
+test_an_html_review_page_reaches_the_board_as_a_page_not_a_file() {
+  local home data dir out rc
+  home=$(make_home review-page-file)
+  data="$home/payload.json"
+  write_valid_payload "$data"
+  run_board "$home" build "$data" >/dev/null 2>&1 || fail "the first build failed"
+  dir=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-board-page.sh" dir mr-review-mr944) \
+    || fail "the page folder was not given"
+  printf '<html></html>\n' > "$dir/page.html"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_BOARD_PAGE_REFRESH=true \
+    "$ROOT/bin/fm-board-page.sh" open mr-review-mr944 --title "MR 944 review" --task app-5648 >/dev/null \
+    || fail "the review page did not open"
+  jq --arg f "$dir/page.html" '.waiting = [{"key":"app-5648","repo":"app","title":"MR 944 review","reason":"Waiting on the review",
+                   "context":{"task":"app-5648","report":$f}}]
+    | .captains_call += [{"key":"notes-card","type":"decision","repo":"app","title":"Notes",
+       "question":"Keep these notes?",
+       "options":[{"value":"a","label":"Keep"},{"value":"b","label":"Drop"}],
+       "links":[{"path":"/home/rob/repos/firstmate/data/app-5648/notes.md","label":"notes.md"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  out=$(run_board "$home" build "$data" 2>&1) || fail "the build with a review page was refused: $out"
+  case $out in *undecided-card*) fail "a card linking a markdown file was held back: $out" ;; esac
+  extract_payload "$home/.lavish/bearings-board.html" | jq -e '
+    (.waiting[0].context.page == {"id":"mr-review-mr944","title":"MR 944 review"})
+    and (.waiting[0].context | has("report") | not)
+    and ([.captains_call[] | select(.key == "notes-card")] | length == 1)' >/dev/null \
+    || fail "the review page file was not shown as its page: $(extract_payload "$home/.lavish/bearings-board.html" | jq -c '{w: .waiting, c: [.captains_call[] | {key, links}]}')"
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
+       "question":"Will you review MR 944 on its review page?",
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "links":[{"path":"/home/rob/scratch/mr944/review.html","label":"review.html"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  expect_flagged_build "$home" "$data" mr944-review "" "a card linking an HTML page by its file" \
+    "HTML page linked as a file (/home/rob/scratch/mr944/review.html opens nowhere"
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
+       "question":"Will you review MR 944 on its review page?",
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "links":[{"url":"https://dev-1.tailf848b0.ts.net/.lavish/pages/mr-review-mr944/page.html","label":"review"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  expect_flagged_build "$home" "$data" mr944-review "" "a card linking an HTML page by its https url" \
+    "HTML page linked by URL (https://dev-1.tailf848b0.ts.net/.lavish/pages/mr-review-mr944/page.html is the file"
+  write_valid_payload "$data"
+  jq '.captains_call += [{"key":"mr944-review","type":"decision","repo":"app","title":"MR 944 review",
+       "question":"Will you review MR 944 on its review page?",
+       "options":[{"value":"a","label":"Reviewed"},{"value":"b","label":"I left comments"}],
+       "links":[{"url":"file:///home/rob/repos/firstmate/.lavish/pages/mr-review-mr944/page.html","label":"review"}]}]' \
+    "$data" > "$data.tmp" && mv "$data.tmp" "$data"
+  set +e; out=$(run_board "$home" build "$data" 2>&1); rc=$?; set -e
+  [ "$rc" -ne 0 ] || fail "a card linking an HTML page by its file:// url was built: $out"
+  assert_contains "$out" "links" "the refusal of a file:// link did not name the card links: $out"
+  pass "an HTML review page reaches the board as a page and a card linking one as a file is held back"
+}
+
 # A card whose text names a live page by its title links that page in place,
 # as the real mr887-comments line names "board tab 'Architecture: MR 887
 # net-only claims'" for a page recorded with no task.
@@ -2938,6 +3029,7 @@ test_build_lists_a_recordless_page_folder_a_card_links
 test_build_flags_a_card_whose_page_missed_its_workers_last_report
 test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report
 test_build_keeps_a_page_rebuilt_before_its_workers_done_report
+test_an_html_review_page_reaches_the_board_as_a_page_not_a_file
 test_build_drops_an_answered_holds_page_from_a_reheld_card
 test_build_injects_binds_then_arms
 test_registration_cannot_consume_before_any_origin_binding
@@ -2963,6 +3055,7 @@ test_url_refuses_before_any_board_is_built
 test_url_prints_only_the_live_link_without_a_browser
 test_url_reopens_a_board_the_captain_ended
 test_url_refuses_when_the_board_stays_ended
+test_url_page_prints_the_deep_link_to_a_board_page
 test_ended_reads_the_saved_session_record_without_the_server
 test_build_drops_decision_cards_whose_subject_already_landed
 test_build_keeps_a_decision_absent_from_the_main_backlog
