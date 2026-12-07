@@ -2081,6 +2081,10 @@ test_underway_rows_name_the_mr_and_wait_in_plain_words() {
   printf '%s' "$json" | jq -e '
     [.in_flight[].doing | select(test("harness busy|current-state source|state unknown|target gone"))] == []
   ' >/dev/null || fail "an Under way row must never show a raw current-state reading: $json"
+  printf '%s' "$json" | jq -e '
+    [.in_flight[] | select(.id == "gl-busy" or .id == "gl-gone") | {id, endpoint_live}] | sort_by(.id)
+    == [{id: "gl-busy", endpoint_live: true}, {id: "gl-gone", endpoint_live: false}]
+  ' >/dev/null || fail "an Under way row must say whether its endpoint is live: $json"
   pass "Under way rows name their MR and wait in plain words, never a raw current-state reading"
 }
 
@@ -3231,6 +3235,7 @@ EOF
     ([.in_flight[].id] | sort) == ["busy-hold/child-a", "busy-hold/child-b"]
       and ([.in_flight[].state] | unique) == ["working"]
       and ([.in_flight[].repo] | unique) == ["sample"]
+      and ([.in_flight[].endpoint_live] | unique) == [true]
       and ([.in_flight[] | select(.id == "busy-hold")] | length) == 0
       and ([.decisions_open[] | select(.id == "busy-hold/release-call"
         and .verb == "captain-hold")] | length) == 1

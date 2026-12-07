@@ -158,8 +158,10 @@
 #   in_flight       -> underway: every row in snapshot order, with the projected
 #                      `name`, and `pr_url` when the row carries an https PR or MR
 #                      URL, except a main row in state `done`, a row not
-#                      `working` whose `pr_url` merged or closed, and a row not
-#                      `working` that a held gate's waiting row already covers;
+#                      `working` whose `pr_url` merged or closed and whose
+#                      `endpoint_live` is not true (a live worker such as a
+#                      babysitter stays while it moves on to its next PR), and a
+#                      row not `working` that a held gate's waiting row already covers;
 #                      a second mate's `done` child stays until its home cleans it up.
 #   landed          -> landed: every row; `pr_url` and `repo` come from the
 #                      artifact or recorded PR when it is one.
@@ -1091,11 +1093,13 @@ jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$P
   # A main row that is done has left the fleet work; a secondmate child that
   # is done stays under way until its home cleans it up, since that home has
   # not landed it. Any row not working whose PR/MR has merged or closed is
-  # finished, and a row whose task waits on a fleet hold shows as that wait.
+  # finished unless its endpoint is live (a long-running worker moves on to
+  # its next PR), and a row whose task waits on a fleet hold shows as that wait.
   | ( [ $gate_waits[] | .owner_id ] ) as $waiting_ids
   | ( [ $in_flight[]
         | select(.state != "done" or ((.id // "") | test("/")))
-        | select(.state == "working" or (pr_finished([.pr_url | strings]) | not))
+        | select(.state == "working" or .endpoint_live == true
+                 or (pr_finished([.pr_url | strings]) | not))
         | select(.state == "working" or (.id as $i | $waiting_ids | index($i) | not))
         | . as $r
         | { id, name: (.name | nz($r.id)), repo: (.repo // null),

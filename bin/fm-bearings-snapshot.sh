@@ -71,7 +71,9 @@
 # label instead of having to substitute run status. A held main task keeps its
 # row while it works, while the hold is the captain's (its decision card can go
 # between cards) or while it has a PR or MR; only a PR-less external hold leaves
-# Underway for its charted gate row. Its pr_url
+# Underway for its charted gate row. Its endpoint_live reads the task's own
+# endpoint row (a main task's, else the child's row in its home's endpoints):
+# null when not observed, as for a remote main task. Its pr_url
 # is the PR or MR the task recorded (pr= meta, else its backlog PR, title link or
 # hold link, else the PR or MR its status log names most often), and its doing names that PR or MR ("MR !900: ...") and says what the
 # task waits on in plain words: the current state when read from the status
@@ -237,7 +239,9 @@ An active away window refuses (exit 3) unless --during-away is given, which the
 board build passes so the captain can read the board while away.
 
 Default fields: schema, home, generated, prs, in_flight{id,kind,state,repo,name,doing,
-    pr_url (the PR or MR the task names as its own, else null)},
+    pr_url (the PR or MR the task names as its own, else null),
+    endpoint_live (true when its endpoint exists and its agent is not dead,
+      false when the endpoint is gone or the agent dead, null when unobserved)},
   secondmates{id,state,doing,provenance,freshness,age_seconds,contradiction,reason,
     stale_note,read_failure,posture,
     stopped_since (a drive mate idle with no rest for 15 minutes, else null),
@@ -603,6 +607,13 @@ MODEL=$(printf '%s' "$SNAP" | jq \
        | if ($w | trunc(80) | contains($ref)) then $w else $ref + ": " + $w end end)
     | trunc(90);
   def live_captain_call: .hold_bucket == "live";
+  # An endpoint row ({exists, agent_alive}) read as live (true), gone (false),
+  # or not observed (null).
+  def endpoint_live:
+    if . == null then null
+    elif .exists == false or .agent_alive == "dead" then false
+    elif .exists == true then true
+    else null end;
   # A hold whose reason asks a question is a question for the captain wherever the
   # bucketing put it: blocked and aged holds stay on the board. A dated hold is the
   # deliberate deferral and stays out until its date.
@@ -809,6 +820,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
         name:((.backlog.title // "") as $name
               | (if ($name | test("[^[:space:]]")) then $name else .id end) | trunc(70)),
         pr_url: $pr,
+        endpoint_live: (.endpoint | endpoint_live),
         doing: row_doing($pr; current_wait(.current_state // {}; .paths.status_log.last_event // {}))
       } ]
      + [ $secondmate_views[] as $m
@@ -821,6 +833,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                   | (if (($name | type) == "string" and ($name | test("[^[:space:]]")))
                      then $name else ($m.id + "/" + .id) end) | trunc(70)),
             pr_url:((.pr_url // null) | if type == "string" and startswith("https://") then . else null end),
+            endpoint_live:(.id as $cid | [$m.endpoints[]? | select(.id == $cid) | .endpoint][0] | endpoint_live),
             doing:((if ((.source // null) | IN("run-step", "pane", "status-log", "remote-endpoint", "review-park", "none") | not) then ((.doing // .state) | trunc(90))
                     else row_doing((.pr_url // null) | if type == "string" and startswith("https://") then . else null end;
                                    current_wait({source, state, detail:(.doing // "")}; .last_event // {})) end) as $d
