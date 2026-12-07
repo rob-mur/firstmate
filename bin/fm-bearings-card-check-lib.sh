@@ -165,9 +165,8 @@
 # sets the card's `recommend_value`). A main status key, including a parent
 # relay keyed `status.<mate>.<k>` under its own task, is told apart the way
 # mark_duplicate_cards' status_ref in bin/fm-bearings-board.sh does. This is a
-# separate fault from the rule above: the card still states its decision and
-# stays answerable, so build does not hold it back for this alone; it only
-# lists it in `cards_to_fix` so its owning home hears of it
+# separate fault from the rule above, but build holds the card back for it the
+# same way, into `cards_to_fix`, until its owner marks a recommendation
 # (bin/fm-bearings-board.sh, CARDS WITH NO RECOMMENDATION). The check never
 # picks a recommendation.
 #
