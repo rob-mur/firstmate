@@ -831,9 +831,9 @@ test_a_markdown_page_registered_through_open_is_served_as_page_md() {
 }
 
 
-# A page whose worker last reported a day after the page was last written:
-# the card linking it is held back, page-backed or not; a page rebuilt at
-# that report passes.
+# A page written a day ago whose worker reported twelve hours ago and again
+# now: the work moved on past the page, so the card linking it is held back,
+# page-backed or not; a page rebuilt since the earlier of those reports passes.
 setup_page_with_worker() {  # <home> <page-id> <task> <page-age-seconds>
   local now stamp
   now=$(date +%s)
@@ -843,8 +843,8 @@ setup_page_with_worker() {  # <home> <page-id> <task> <page-age-seconds>
   printf '<html>not-yet-checked</html>\n' > "$1/.lavish/pages/$2/page.html"
   stamp=$(date -u -r "$((now - $4))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$((now - $4))" +%Y%m%d%H%M.%S)
   TZ=UTC touch -t "$stamp" "$1/.lavish/pages/$2/page.html"
-  printf 'working [at=%s]: building the page\npaused [at=%s]: all saves judged\n' \
-    "$((now - 172800))" "$now" > "$1/state/$3.status"
+  printf 'working [at=%s]: building the page\nworking [at=%s]: applying the review fixes\npaused [at=%s]: all saves judged\n' \
+    "$((now - 172800))" "$((now - 43200))" "$now" > "$1/state/$3.status"
 }
 
 add_page_card() {  # <data> <key> <page-id> <with-options-0-or-1>
@@ -884,6 +884,30 @@ test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report() {
     || fail "a card linking a freshly rebuilt page did not reach Captain's Call"
   assert_absent "$home/state/board-cards-to-fix" "a freshly rebuilt page left a cards-to-fix record"
   pass "build keeps a card whose linked page was rebuilt at its worker's last report"
+}
+
+# A worker that rebuilds its page and then reports done: the done line is
+# newer than the page by more than the grace, yet it reports that rebuild, so
+# the card stays. The same page left unrebuilt after a later report that the
+# done line follows is still held back.
+test_build_keeps_a_page_rebuilt_before_its_workers_done_report() {
+  local home data out now
+  home=$(make_home rebuilt-then-done)
+  data="$home/payload.json"
+  setup_page_with_worker "$home" aegis-900-understand aegis-900-understand 3600
+  now=$(date +%s)
+  printf 'working [at=%s]: re-rendering the review pages\ndone [at=%s]: pages re-rendered\n' \
+    "$((now - 7200))" "$now" > "$home/state/aegis-900-understand.status"
+  write_valid_payload "$data"
+  add_page_card "$data" captain-mr900-page aegis-900-understand 1
+  out=$(run_board "$home" build "$data" 2>&1) || fail "a board with a page rebuilt before its done report did not build: $out"
+  case $out in *undecided-card*) fail "a page rebuilt before its worker's done report was flagged stale: $out" ;; esac
+  assert_absent "$home/state/board-cards-to-fix" "a page rebuilt before its done report left a cards-to-fix record"
+  printf 'working [at=%s]: re-rendering the review pages\nworking [at=%s]: applying the review fixes\ndone [at=%s]: fixes pushed\n' \
+    "$((now - 7200))" "$((now - 1800))" "$now" > "$home/state/aegis-900-understand.status"
+  expect_flagged_build "$home" "$data" captain-mr900-page "" "a page left unrebuilt after a later report" \
+    "stale page (aegis-900-understand was not rebuilt after its worker last reported"
+  pass "build keeps a page rebuilt before its worker's done report and flags one the work moved past"
 }
 
 # A re-held task keeps the page it opened for an earlier hold (its record names
@@ -2913,6 +2937,7 @@ test_a_markdown_page_registered_through_open_is_served_as_page_md
 test_build_lists_a_recordless_page_folder_a_card_links
 test_build_flags_a_card_whose_page_missed_its_workers_last_report
 test_build_keeps_a_card_whose_page_was_rebuilt_at_its_workers_last_report
+test_build_keeps_a_page_rebuilt_before_its_workers_done_report
 test_build_drops_an_answered_holds_page_from_a_reheld_card
 test_build_injects_binds_then_arms
 test_registration_cannot_consume_before_any_origin_binding
