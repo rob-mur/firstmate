@@ -120,15 +120,19 @@
 # JSON object mapping `page:<id>` to "stale" for every page id that the
 # Captain's Call cards link as `{page: <id>}` and whose page file
 # (<pages-dir>/<id>/page.html, else page.md) was last written more than
-# FM_BEARINGS_PAGE_STALE_GRACE seconds (default 600) before its worker last
-# changed state. The worker is the task the page record
+# FM_BEARINGS_PAGE_STALE_GRACE seconds (default 600) before the report its
+# worker made before its latest one. The worker is the task the page record
 # (<state-dir>/pages/<id>/page.json) names in `task`, else the page id; its
-# last state change is the `[at=<epoch>]` stamp of the last working,
-# needs-decision, blocked, paused, done or failed line in
-# <state-dir>/<task>.status. The grace leaves room for a worker that rebuilds
-# its page and reports a little later. A page with no page file, no status
-# log, or no stamped state line records nothing, so a missing page is handled
-# by the page link rules alone. Only the board build calls this.
+# reports are the `[at=<epoch>]` stamps of the working, needs-decision,
+# blocked, paused, done and failed lines in <state-dir>/<task>.status. The
+# latest report is left out because a worker rebuilds its page and then
+# reports, so that report is always newer than the page it announces: judging
+# the page by it flagged every rebuild and looped. A page is stale once a
+# report it predates is followed by another, so the work moved on past it.
+# The grace leaves room for a worker that reports while its page is still
+# being written. A page with no page file, no status log, or fewer than two
+# stamped state lines records nothing, so a missing page is handled by the
+# page link rules alone. Only the board build calls this.
 #
 # fm_bearings_undecided_cards <data.json> [<link-states.json>]: print one
 # `<key>: <problem>` line per Captain's Call card in an fm-bearings-board.v1
@@ -230,7 +234,9 @@ fm_bearings_card_page_states() {  # <data.json> <state-dir> <pages-dir>
     [ -n "$task" ] || task=$id
     status="$2/$task.status"
     [ -f "$status" ] || continue
-    at=$(sed -nE 's/^(working|needs-decision|blocked|paused|done|failed)([[:space:]][^:]*)?\[at=([0-9]+)\].*/\3/p' "$status" | tail -n 1)
+    # The report before the latest; with one report or none, sed prints nothing.
+    at=$(sed -nE 's/^(working|needs-decision|blocked|paused|done|failed)([[:space:]][^:]*)?\[at=([0-9]+)\].*/\3/p' "$status" \
+         | tail -n 2 | sed -n '1{$!p;}')
     [ -n "$at" ] || continue
     file="$3/$id/page.html"
     [ -f "$file" ] || file="$3/$id/page.md"
