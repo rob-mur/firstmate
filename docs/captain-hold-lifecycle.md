@@ -514,7 +514,7 @@ Firstmate writes that marker with `bin/fm-send.sh --handoff-key <key>`; a steer 
 The board payload then shows the row in the waiting group, saying which worker or firstmate has it, instead of as a Captain's Call card.
 A later `needs-decision` or `blocked` line from a task the decision tracks raises it again, so the card comes back when the worker needs the captain.
 The stored board priority only orders cards and never brings back a closed or handed decision.
-The open board catches each of these record changes through `bin/fm-board-refresh.sh --kick`, which a secondmate home forwards to its parent home's board.
+The board is pull only, so an open board shows these record changes on the captain's next `/bearings lavish` (`bin/fm-board-refresh.sh`).
 
 Decision presentation uses the full-text field documented in [`bin/fm-bearings-snapshot.sh`](../bin/fm-bearings-snapshot.sh), preserving the recorded question and options while compact summaries remain overview-only.
 Older secondmate summaries without that field fall back to the title and reason text they retained.

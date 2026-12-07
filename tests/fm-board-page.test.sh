@@ -35,8 +35,7 @@ SH
 in_home() {  # <home> <command...>
   local home=$1
   shift
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    FM_BOARD_PAGE_REFRESH="touch $home/refreshed" "$@"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$@"
 }
 
 # Write the page the way a skill does: ask for the folder, write page.html, open.
@@ -53,26 +52,25 @@ action() {  # <page> <key> [tag] [text]
     '{key: $key, page: $page, tag: $tag, text: $text, prompt: $text, data: {n: 1}}'
 }
 
-test_open_registers_a_page_and_refreshes_the_board() {
+test_open_registers_a_page_and_leaves_the_board_to_its_next_run() {
   local home dir
   home=$(make_home open)
   dir=$(in_home "$home" "$PAGE" dir understand-mr-12) || fail "dir failed"
   assert_equals "$home/.lavish/pages/understand-mr-12" "$dir" "dir did not print the page folder"
   [ -s "$dir/lavish-relay.js" ] || fail "dir did not copy the page relay"
   [ -z "$(in_home "$home" "$PAGE" list)" ] || fail "dir registered the page"
-  [ ! -e "$home/refreshed" ] || fail "dir asked the board to refresh"
+  [ ! -e "$home/state/.board-refresh.log" ] || fail "dir rebuilt the board"
   in_home "$home" "$PAGE" open understand-mr-12 --title "Understand MR 12" >/dev/null 2>&1 \
     && fail "open accepted a page with no page.html"
   [ -z "$(in_home "$home" "$PAGE" list)" ] || fail "a refused open registered the page"
   printf '<html></html>\n' > "$dir/page.html"
   assert_equals "$dir" "$(in_home "$home" "$PAGE" open understand-mr-12 --title "Understand MR 12")" "open did not print the page folder"
-  [ -e "$home/refreshed" ] || fail "open did not ask the board to refresh"
+  [ ! -e "$home/state/.board-refresh.log" ] || fail "open rebuilt the board, which the captain asks for with the board command"
   assert_equals "$(printf 'understand-mr-12\tlive\tUnderstand MR 12')" "$(in_home "$home" "$PAGE" list)" "list did not show the live page"
-  rm -f "$home/refreshed"
   in_home "$home" "$PAGE" open understand-mr-12 --title "Understand MR 12 again" >/dev/null || fail "reopen failed"
   assert_equals "$(printf 'understand-mr-12\tlive\tUnderstand MR 12 again')" "$(in_home "$home" "$PAGE" list)" "reopen did not keep one record with the new title"
   [ ! -e "$home/lavish-calls" ] || fail "open ran lavish-axi: $(cat "$home/lavish-calls")"
-  pass "dir gives the folder, open registers the written page and refreshes the board, and neither runs lavish-axi"
+  pass "dir gives the folder, open registers the written page for the next board run, and neither runs lavish-axi"
 }
 
 # The understand skill's markdown form writes page.md and no page.html; open
@@ -89,7 +87,7 @@ test_open_accepts_a_markdown_only_page() {
   printf '# Understand MR 912\n' > "$dir/page.md"
   assert_equals "$dir" "$(in_home "$home" "$PAGE" open understand-mr-912 --title "Understand MR 912" 2>&1)" \
     "open refused a markdown-only page"
-  [ -e "$home/refreshed" ] || fail "open did not ask the board to refresh"
+  [ ! -e "$home/state/.board-refresh.log" ] || fail "open rebuilt the board, which the captain asks for with the board command"
   assert_equals "$(printf 'understand-mr-912\tlive\tUnderstand MR 912')" "$(in_home "$home" "$PAGE" list)" \
     "list did not show the markdown-only page"
   pass "open registers a markdown-only page and still refuses a symlinked page.md"
@@ -187,7 +185,7 @@ test_a_secondmate_page_gets_its_parent_homes_own_relay() {
     || fail "a secondmate installed its own relay on the parent board's page"
   printf '<html></html>\n' > "$dir/page.html"
   in_home "$mate" "$PAGE" open own-relay --title "Own relay" >/dev/null || fail "open in a secondmate home failed"
-  [ -e "$mate/refreshed" ] || fail "open did not ask the board to refresh"
+  [ ! -e "$parent/state/.board-refresh.log" ] || fail "open rebuilt the parent board"
   assert_equals "$(printf 'own-relay\tlive\tOwn relay')" "$(in_home "$parent" "$PAGE" list)" "the parent board did not list the page"
   pass "a page a secondmate registers on its parent's board is served with the parent home's own relay"
 }
@@ -208,14 +206,13 @@ test_where_names_a_registered_pages_folder_and_changes_nothing() {
   local home mate dir rc
   home=$(make_home where)
   show "$home" plan-page --title "Plan" >/dev/null || fail "open failed"
-  rm -f "$home/refreshed"
   dir=$(in_home "$home" "$PAGE" where plan-page) || fail "where failed for a registered page"
   assert_equals "$home/.lavish/pages/plan-page" "$dir" "where did not print the page folder"
   in_home "$home" "$PAGE" where no-page >/dev/null 2>&1
   rc=$?
   assert_equals 1 "$rc" "where for a page not registered did not exit 1"
   [ ! -e "$home/.lavish/pages/no-page" ] || fail "where created a folder for a page not registered"
-  [ ! -e "$home/refreshed" ] || fail "where asked the board to refresh"
+  [ ! -e "$home/state/.board-refresh.log" ] || fail "where rebuilt the board"
   in_home "$home" "$PAGE" where "../x" >/dev/null 2>&1 && fail "where accepted a path id"
   mate=$(make_home where-mate --no-board)
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$mate/.fm-secondmate-parent"
@@ -461,7 +458,7 @@ test_install_writes_a_command_bound_to_this_home() {
   assert_equals "$bin/fm-board-page" "$out" "install did not print the command path"
   [ -x "$bin/fm-board-page" ] || fail "install did not write an executable"
   out=$(PATH="$home/fakebin:$PATH" FM_HOME=/nonexistent FM_STATE_OVERRIDE="$home/state" \
-    FM_BOARD_PAGE_REFRESH=true "$bin/fm-board-page" dir p9) \
+    "$bin/fm-board-page" dir p9) \
     || fail "the installed command did not run for its own home"
   assert_equals "$home/.lavish/pages/p9" "$out" "the installed command did not use its own home"
   [ -f "$out/lavish-relay.js" ] || fail "the installed command did not install the relay"
@@ -610,7 +607,7 @@ test_relay_warns_about_a_changed_form_it_could_not_queue() {
 }
 
 fm_test_run \
-  test_open_registers_a_page_and_refreshes_the_board \
+  test_open_registers_a_page_and_leaves_the_board_to_its_next_run \
   test_open_accepts_a_markdown_only_page \
   test_open_records_the_sessions_a_page_replaces \
   test_open_records_the_task_a_page_is_about \

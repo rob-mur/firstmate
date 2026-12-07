@@ -1258,24 +1258,24 @@ cat > "$KICK_HOME/data/backlog.md" <<'EOF2'
 
 ## Done
 EOF2
-# The home's own board refresher stands in for the real one and records each
-# kick, so the parent board a real kick would reach is not needed.
+# The home's own board command stands in for the real one and records each
+# call: the board is pull only, so publishing the ledger must never start it.
 KICK_LOG="$TMP_ROOT/kick.log"
 cat > "$KICK_HOME/bin/fm-board-refresh.sh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$KICK_LOG"
 SH
 chmod +x "$KICK_HOME/bin/fm-board-refresh.sh"
-kick_count() { local n; n=$(grep -cx -- '--kick' "$KICK_LOG" 2>/dev/null) || true; printf '%s\n' "${n:-0}"; }
+kick_count() { local n; n=$(grep -c '' "$KICK_LOG" 2>/dev/null) || true; printf '%s\n' "${n:-0}"; }
 run_kick_writer() {  # <now> <epoch>
   PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$KICK_HOME" \
     FM_SNAPSHOT_NOW="$1" FM_SNAPSHOT_NOW_EPOCH="$2" "$WRITER"
 }
 run_kick_writer "$NOW_ONE" "$EPOCH_ONE" || fail "could not publish the kick fixture's first ledger"
-[ "$(kick_count)" = 1 ] || fail "a first publication did not kick the board: $(kick_count)"
+[ "$(kick_count)" = 0 ] || fail "a first publication started the board command: $(cat "$KICK_LOG")"
 run_kick_writer "$NOW_TWO" "$EPOCH_TWO" || fail "could not republish the unchanged kick fixture"
-[ "$(kick_count)" = 1 ] \
-  || fail "a publication that only renewed its stamps kicked the board: $(kick_count)"
+[ "$(kick_count)" = 0 ] \
+  || fail "a publication that only renewed its stamps started the board command: $(cat "$KICK_LOG")"
 cat > "$KICK_HOME/data/backlog.md" <<'EOF2'
 ## In flight
 
@@ -1285,5 +1285,5 @@ cat > "$KICK_HOME/data/backlog.md" <<'EOF2'
 ## Done
 EOF2
 run_kick_writer "$NOW_THREE" "$EPOCH_THREE" || fail "could not publish the changed kick fixture"
-[ "$(kick_count)" = 2 ] || fail "a publication whose content moved did not kick the board: $(kick_count)"
-pass "a publication kicks the board only when its content moved"
+[ "$(kick_count)" = 0 ] || fail "a publication whose content moved started the board command: $(cat "$KICK_LOG")"
+pass "a ledger publication never starts the board command, whether or not its content moved"

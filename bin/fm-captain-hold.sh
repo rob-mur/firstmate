@@ -475,17 +475,12 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
-# Set by the commands that can open or close a captain call, so their exit asks
-# an open bearings board to catch up (bin/fm-board-refresh.sh owns the debounce
-# and is a no-op for a home without a board).
-KICK_BOARD=0
 # Set by the commands that close captain calls other than `answer`, so their
 # exit republishes this home's summary (bin/fm-home-summary-refresh.sh), which a
 # secondmate's parent board reads its calls from: 1 after a success, 2 whatever
 # the result, for a batch of keyed answers that may have closed some holds
-# before one failed. The refresh runs after every lock is released and before
-# the board kick, and is side-band and best-effort: it never changes the exit
-# status.
+# before one failed. The refresh runs after every lock is released, and is
+# side-band and best-effort: it never changes the exit status.
 REFRESH_SUMMARY=0
 captain_hold_cleanup() {
   local rc=$?
@@ -500,9 +495,6 @@ captain_hold_cleanup() {
   fm_afk_contract_lock_release || true
   if [ "$REFRESH_SUMMARY" = 2 ] || { [ "$REFRESH_SUMMARY" = 1 ] && [ "$rc" -eq 0 ]; }; then
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort >/dev/null 2>&1 || true
-  fi
-  if [ "$KICK_BOARD" = 1 ]; then
-    "$SCRIPT_DIR/fm-board-refresh.sh" --kick >/dev/null 2>&1 || true
   fi
 }
 trap captain_hold_cleanup EXIT
@@ -3285,9 +3277,6 @@ run_then_refresh_home_summary() {  # <command-function> <args...>
   exit "$rc"
 }
 
-case "${1:-}" in
-  hold|answer|answers|reconcile|reconcile-requests|withdraw|restamp|republish) KICK_BOARD=1 ;;
-esac
 case "${1:-}" in
   reconcile|reconcile-requests|settle-pr|withdraw) REFRESH_SUMMARY=1 ;;
   answers) REFRESH_SUMMARY=2 ;;

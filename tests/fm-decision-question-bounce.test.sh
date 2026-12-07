@@ -128,7 +128,7 @@ board_build() {  # <dir>
     export PATH="$boardbin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" \
       FM_DATA_OVERRIDE="$dir/data" FM_CONFIG_OVERRIDE="$dir/config" \
       FM_BEARINGS_BOARD_PR_CHECK=0 FM_BEARINGS_BOARD_MR_CHECK=0 \
-      LAVISH_AXI_STATE_DIR="$dir/lavish-state" FM_BEARINGS_BOARD_REFRESH=false
+      LAVISH_AXI_STATE_DIR="$dir/lavish-state"
     "$ROOT/bin/fm-bearings-snapshot.sh" --json \
       | "$ROOT/bin/fm-bearings-board-payload.sh" --snapshot - > "$dir/payload.json" \
       && { "$ROOT/bin/fm-bearings-board.sh" build "$dir/payload.json" >/dev/null 2>&1 || true; }

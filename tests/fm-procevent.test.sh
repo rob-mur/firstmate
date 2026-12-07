@@ -3679,7 +3679,7 @@ pass "the adapter owns which Lavish results are silent, and fails closed on ever
 PAGE_HOME="$TMP_ROOT/page-home"
 mkdir -p "$PAGE_HOME/state" "$PAGE_HOME/.lavish"
 : > "$PAGE_HOME/.lavish/bearings-board.html"
-page_env() { FM_HOME="$PAGE_HOME" FM_STATE_OVERRIDE="$PAGE_HOME/state" FM_BOARD_PAGE_REFRESH=true "$@"; }
+page_env() { FM_HOME="$PAGE_HOME" FM_STATE_OVERRIDE="$PAGE_HOME/state" "$@"; }
 PAGE_DIR=$(page_env "$ROOT/bin/fm-board-page.sh" dir p1) || fail "could not make the test page folder"
 printf '<html></html>\n' > "$PAGE_DIR/page.html"
 page_env "$ROOT/bin/fm-board-page.sh" open p1 --title "Page one" >/dev/null || fail "could not register the test page"
