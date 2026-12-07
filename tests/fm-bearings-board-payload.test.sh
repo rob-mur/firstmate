@@ -869,8 +869,8 @@ test_lettered_choices_win_over_a_numbered_problem_list() {
 
 # A worker often tags its recommended option inside the option text - "(a)
 # [recommended] ..." or "(a) ... (recommended) ..." - instead of on the mark.
-# That tag is the card's recommend_value, so the board build does not flag the
-# card as unrecommended, and the label drops the tag.
+# That tag is the card's recommend_value, so the board build does not hold the
+# card back as unrecommended, and the label drops the tag.
 test_a_recommended_tag_inside_an_option_is_the_card_recommendation() {
   local snap="$TMP_ROOT/tagged-rec.json" p
   write_snapshot "$TMP_ROOT/tagged-rec-base.json"

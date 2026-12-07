@@ -945,7 +945,7 @@ test_a_broken_verdict_on_a_held_card_on_captains_call_reaches_its_home_once() {
   home=$(make_notify_home broken-held 0)
   jq -n '{captains_call_extra: [{key: "runner-lower-view-design", type: "decision", repo: "runner-image",
     title: "Pick the lower view?", decide: "Go with view A?",
-    options: [{value: "a", label: "A", hint: "recommended"}, {value: "b", label: "B"}],
+    options: [{value: "a", label: "A"}, {value: "b", label: "B"}], recommend_value: "a",
     links: [{url: "https://example.org/runner-121", label: "Issue"}],
     context: {task: "runner-image/runner-lower-view-design"}}]}' > "$home/calls.json"
   jq -n --arg at "$(date -u +%FT%TZ)" --arg k "$k" '{as_of: $at, cards: [
@@ -1016,7 +1016,8 @@ test_a_card_the_build_holds_back_reaches_its_owning_home_once_per_version() {
 }
 
 # The live case: a mate posted a two-option card with no recommended option;
-# it reached Captain's Call and nothing told the mate to mark one.
+# it reached Captain's Call and nothing told the mate to mark one. The build
+# now holds such a card back until its owner marks a recommendation.
 unrecommended_calls() {  # <home>
   jq -n '{captains_call_extra: [
       {key: "cd-2-pick", type: "decision", repo: null, title: "Pick a design",
@@ -1033,35 +1034,42 @@ unrecommended_calls() {  # <home>
        options: [{value: "a", label: "Name A"}, {value: "b", label: "Name B"}]}]}' > "$1/calls.json"
 }
 
-test_a_card_with_no_recommendation_stays_on_captains_call_and_its_owner_hears_once() {
+test_a_card_with_no_recommendation_is_held_back_until_marked_and_its_owner_hears_once() {
   local home data msg
   home=$(make_notify_home unrecommended-route 0)
   unrecommended_calls "$home"
   notify_refresh "$home" || fail "the rebuild failed: $(tail -3 "$home/state/.board-refresh.log")"
   data=$(extract_board_data "$home")
-  jq -e '[.captains_call[]?.key] as $k | all(("cd-2-pick", "cd-3-pick", "cd-4-go", "main-pick"); . as $x | $k | index($x))' \
-    <<<"$data" >/dev/null || fail "a card was held back from Captain's Call: $(jq -c '[.captains_call[]?.key]' <<<"$data")"
-  jq -e '([.cards_flagged[]? | select(.key == "cd-2-pick")][0]
+  jq -e '[.captains_call[]?.key] as $k
+      | ($k | index("cd-2-pick") | not) and ($k | index("main-pick") | not)
+        and all(("cd-3-pick", "cd-4-go"); . as $x | $k | index($x))' \
+    <<<"$data" >/dev/null || fail "the cards with no recommendation were not the only ones held back: $(jq -c '[.captains_call[]?.key]' <<<"$data")"
+  jq -e '([.cards_to_fix[]? | select(.key == "cd-2-pick")][0]
         | .owner_home == "cd" and (.version | type) == "string" and (.problem | startswith("no recommendation")))
-      and ([.cards_to_fix[]?.key | select(. == "cd-2-pick")] == [])' \
-    <<<"$data" >/dev/null || fail "the card with no recommendation is not flagged with its owning home: $(jq -c '{cards_to_fix, cards_flagged}' <<<"$data")"
-  jq -e '[.cards_flagged[]?.key | select(. == "cd-3-pick" or . == "cd-4-go")] == []' \
-    <<<"$data" >/dev/null || fail "a recommended or one-option card was flagged: $(jq -c '.cards_flagged' <<<"$data")"
-  jq -e '[.captains_call[] | select(.key == "cd-2-pick")][0] | has("recommend_value") | not' \
-    <<<"$data" >/dev/null || fail "the build picked a recommendation: $(jq -c '.captains_call' <<<"$data")"
-  if grep -q $'\tcd-2-pick\t' "$home/state/board-cards-to-fix" 2>/dev/null; then
-    fail "a card still on Captain's Call reached main's cards to fix: $(cat "$home/state/board-cards-to-fix")"
-  fi
+      and ([.cards_to_fix[]? | select(.key == "main-pick")][0] | has("owner_home") | not)
+      and ([.cards_to_fix[]?.key | select(. == "cd-3-pick" or . == "cd-4-go")] == [])
+      and (has("cards_flagged") | not)' \
+    <<<"$data" >/dev/null || fail "the cards with no recommendation are not held back with their owning home: $(jq -c '.cards_to_fix' <<<"$data")"
+  jq -e '[.cards_to_fix[] | select(.key == "cd-2-pick")][0] | has("recommend_value") | not' \
+    <<<"$data" >/dev/null || fail "the build picked a recommendation: $(jq -c '.cards_to_fix' <<<"$data")"
+  grep -q $'\tcd-2-pick\tno recommendation' "$home/state/board-cards-to-fix" 2>/dev/null \
+    || fail "the held-back card did not reach main's cards to fix: $(cat "$home/state/board-cards-to-fix" 2>/dev/null)"
   assert_equals "1" "$(sends "$home")" "the rebuild did not send exactly one message"
   msg=$(last_send "$home")
   grep -qx 'cd' <<<"$msg" || fail "the notice did not go to cd: $msg"
   grep -q '^Card: cd-2-pick (version ' <<<"$msg" || fail "the notice does not name the card: $msg"
   grep -q '^Fault: no recommendation' <<<"$msg" || fail "the notice does not carry the fault: $msg"
-  grep -q 'still on Captain' <<<"$msg" || fail "the notice does not say the card is still shown: $msg"
+  grep -q 'held back a decision card' <<<"$msg" || fail "the notice does not say the card is held back: $msg"
   assert_equals "0" "$(card_notices "$home" main-pick)" "a main-owned card with no recommendation was sent"
   notify_refresh "$home" || fail "the second rebuild failed"
   assert_equals "1" "$(sends "$home")" "a second rebuild sent the same card version again"
-  pass "a card with no recommendation stays on Captain's Call and its owning home hears once"
+  jq '.captains_call_extra |= map(if .key == "cd-2-pick" then .recommend_value = "a" else . end)' \
+    "$home/calls.json" > "$home/calls.json.tmp" && mv "$home/calls.json.tmp" "$home/calls.json"
+  notify_refresh "$home" || fail "the rebuild after marking a recommendation failed"
+  data=$(extract_board_data "$home")
+  jq -e '([.captains_call[]?.key] | index("cd-2-pick")) and ([.cards_to_fix[]?.key] | index("cd-2-pick") | not)' \
+    <<<"$data" >/dev/null || fail "the marked card did not return to Captain's Call: $(jq -c '{call: [.captains_call[]?.key], fix: [.cards_to_fix[]?.key]}' <<<"$data")"
+  pass "a card with no recommendation is held back until marked, and its owning home hears once"
 }
 
 # A stand-in for the bearings board's run: with --verdicts it only publishes
@@ -1253,7 +1261,7 @@ fm_test_run \
   test_a_broken_card_another_home_holds_reaches_cards_to_fix_and_that_home_once \
   test_a_broken_verdict_on_a_held_card_on_captains_call_reaches_its_home_once \
   test_a_card_the_build_holds_back_reaches_its_owning_home_once_per_version \
-  test_a_card_with_no_recommendation_stays_on_captains_call_and_its_owner_hears_once \
+  test_a_card_with_no_recommendation_is_held_back_until_marked_and_its_owner_hears_once \
   test_a_configured_verdicts_command_publishes_current_verdicts_without_an_editor \
   test_no_verdicts_command_runs_without_its_config \
   test_a_failing_verdicts_command_never_fails_the_refresh_and_logs_once \

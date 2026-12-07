@@ -141,7 +141,7 @@ EOF
   # authored explicitly here, never inferred by parsing the stored prose.
   calls=$(printf '%s' "$snapshot" | jq '[.decisions_open[] | {
     key:.key,type:"decision",repo:"sample",title:"Rollout scope",decide:.question,
-    options:[{value:"a",label:"Retain the workflow"},{value:"b",label:"Defer the migration"}], no_link:true}]')
+    options:[{value:"a",label:"Retain the workflow"},{value:"b",label:"Defer the migration"}], recommend_value:"a", no_link:true}]')
   out=$(render_board "$home" '[]' '[]' 0 0 "$calls")
   printf '%s' "$out" | jq -e --arg question "Choose rollout scope: $reason" --arg a "$a" --arg b "$b" '
     .error == "" and (.captains_call | length) == 1
@@ -161,7 +161,7 @@ build_call_board() {  # <home> <keys-json> [charted-json] [underway-json]
     prs_live:false, underway:$underway, landed:[], charted:$charted, charted_more:0, charted_warning_more:0,
     captains_call:[$keys[] | {key:., type:"decision", title:("Card " + .), repo:"r",
       about:"a", decide:"Pick one?", allow_freeform:true, no_link:true,
-      options:[{value:"a",label:"A"},{value:"b",label:"B"}]}]}' > "$data"
+      options:[{value:"a",label:"A"},{value:"b",label:"B"}], recommend_value:"a"}]}' > "$data"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
@@ -430,7 +430,7 @@ render_card_links() {  # <home> <links-jq> [options-jq]
     prs_live:false, underway:[], landed:[], charted:[], charted_more:0, charted_warning_more:0,
     captains_call:[{key:"mr-872", type:"decision", title:"MR 872", question:"Approve MR 872?", repo:"r", about:"a",
       options:$options, allow_freeform:true, free_text:(($options | length) == 0), pr_url:"https://example.test/o/r/merge_requests/872",
-      links:$links}]}' > "$data"
+      links:$links} + (if ($options | length) > 1 then {recommend_value: $options[0].value} else {} end)]}' > "$data"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
@@ -846,7 +846,7 @@ test_a_card_that_refers_to_unlisted_options_says_so() {
   out=$(render_board "$home" '[]' '[]' 0 0 "$(jq -n --arg m "$note" '[
     {key:"k1",type:"decision",title:"Stale gate stops",question:"Which of A/B/C?",repo:"r",options:[],allow_freeform:true,malformed:$m,free_text:true,no_link:true},
     {key:"k2",type:"decision",title:"Merge 836",question:"Merge it now?",repo:"r",
-     options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],allow_freeform:true,no_link:true}]')")
+     options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],recommend_value:"yes",allow_freeform:true,no_link:true}]')")
   printf '%s' "$out" | jq -e --arg m "$note" '
     .error == "" and (.captains_call | length) == 2
       and (.captains_call[0] | contains("options missing") and contains($m))
@@ -862,7 +862,7 @@ test_a_card_the_build_holds_back_never_renders() {
     {key:"k1",type:"decision",title:"Runner image PR 63",question:"The image check is red on PR 63.",repo:"r",
      options:[],allow_freeform:true,free_text:true,no_link:true},
     {key:"k2",type:"decision",title:"Merge 836",question:"Merge it now?",repo:"r",
-     options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],allow_freeform:true,no_link:true}]')")
+     options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],recommend_value:"yes",allow_freeform:true,no_link:true}]')")
   printf '%s' "$out" | jq -e '
     .error == "" and (.captains_call | length) == 1
       and (.captains_call[0] | contains("Merge 836") and (contains("needs fixing") | not))
@@ -1446,7 +1446,7 @@ test_a_board_answer_says_whether_its_card_has_defined_options() {
   home=$(make_home answer-options)
   build_call_board "$home" '["k1","k2"]'
   data="$home/payload.json"
-  jq '.captains_call[1] += {options:[], free_text:true}' "$data" > "$data.new" && mv "$data.new" "$data"
+  jq '.captains_call[1] += {options:[], free_text:true} | del(.captains_call[1].recommend_value)' "$data" > "$data.new" && mv "$data.new" "$data"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" LAVISH_AXI_STATE_DIR="$home/lavish-state" \
     "$BOARD" build "$data" >/dev/null || fail "the board with a free-text card did not build"
