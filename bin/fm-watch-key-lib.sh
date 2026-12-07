@@ -22,12 +22,43 @@
 # families are obsolete.
 # Do not bulk-clear STATE: task records, wake queues, and task-keyed .subsuper-*
 # markers are outside this cleanup. Leaving obsolete files in place is safe.
-window_key() {  # <window>
-  local digest
+#
+# A key depends only on endpoint bytes, so window_key_to remembers each key it
+# derives for the life of the shell: a long-running caller such as the watcher
+# pays for one digest per endpoint, not one per endpoint per poll. A child shell
+# inherits every key its parent already holds. The memo holds at most
+# WINDOW_KEY_MEMO_MAX endpoints and starts over when that fills.
+WINDOW_KEY_MEMO_MAX=${WINDOW_KEY_MEMO_MAX:-256}
+WINDOW_KEY_MEMO_NAMES=()
+WINDOW_KEY_MEMO_VALUES=()
+
+window_key_to() {  # <output-variable> <window>
+  local _wk_i=0 _wk_n=${#WINDOW_KEY_MEMO_NAMES[@]} _wk_digest
+  while [ "$_wk_i" -lt "$_wk_n" ]; do
+    if [ "${WINDOW_KEY_MEMO_NAMES[$_wk_i]}" = "$2" ]; then
+      printf -v "$1" '%s' "${WINDOW_KEY_MEMO_VALUES[$_wk_i]}"
+      return 0
+    fi
+    _wk_i=$((_wk_i + 1))
+  done
   if command -v shasum >/dev/null 2>&1; then
-    digest=$(printf '%s' "$1" | shasum -a 256)
+    _wk_digest=$(printf '%s' "$2" | shasum -a 256)
   else
-    digest=$(printf '%s' "$1" | sha256sum)
+    _wk_digest=$(printf '%s' "$2" | sha256sum)
   fi
-  printf 'v3.%s' "${digest%% *}"
+  _wk_digest="v3.${_wk_digest%% *}"
+  if [ "$_wk_n" -ge "$WINDOW_KEY_MEMO_MAX" ]; then
+    WINDOW_KEY_MEMO_NAMES=()
+    WINDOW_KEY_MEMO_VALUES=()
+    _wk_n=0
+  fi
+  WINDOW_KEY_MEMO_NAMES[_wk_n]=$2
+  WINDOW_KEY_MEMO_VALUES[_wk_n]=$_wk_digest
+  printf -v "$1" '%s' "$_wk_digest"
+}
+
+window_key() {  # <window>
+  local key
+  window_key_to key "$1"
+  printf '%s' "$key"
 }

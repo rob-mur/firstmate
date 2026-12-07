@@ -1495,6 +1495,38 @@ fm_recovery_marker_arm_check() {
   fm_recovery_transition "$1" arm-check "" "" "${2:-}"
 }
 
+# Lock-free, fork-free precheck for a per-poll arm check. Returns 0, with the
+# arm check's outputs set to no recovery, only when the locked arm check would
+# write nothing and report no recovery: no stale-lock doubt to consume, an
+# empty wake queue, and a marker that is absent or holds a valid token the arm
+# check leaves alone. Returns 1 otherwise, and the caller runs the locked
+# check. The marker is read on both sides of the queue read and must not
+# change, so the empty queue and the marker held together at that read.
+fm_recovery_marker_arm_check_idle() {  # <marker>
+  local marker=$1 before=absent after=absent
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    fm_recovery_marker_read "$marker" || return 1
+    before=$FM_RECOVERY_MARKER_TOKEN
+    case "$before" in
+      acked:*|pending:handling:*|announced:handling:*|announced:downtime:*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  [ ! -s "$FM_WAKE_QUEUE" ] || return 1
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    fm_recovery_marker_read "$marker" || return 1
+    after=$FM_RECOVERY_MARKER_TOKEN
+  fi
+  [ "$before" = "$after" ] || return 1
+  [ ! -e "${marker}.stale-lock" ] && [ ! -L "${marker}.stale-lock" ] || return 1
+  # shellcheck disable=SC2034 # Outputs read by callers after this function returns.
+  FM_RECOVERY_MARKER_ACTION='none'
+  # shellcheck disable=SC2034 # Outputs read by callers after this function returns.
+  FM_RECOVERY_MARKER_QUEUED=0
+  # shellcheck disable=SC2034 # Outputs read by callers after this function returns.
+  FM_RECOVERY_MARKER_DOUBTFUL=0
+}
+
 fm_recovery_marker_reopen_announced() {
   fm_recovery_transition "$1" reopen-announced "" "" "${2:-}"
 }
