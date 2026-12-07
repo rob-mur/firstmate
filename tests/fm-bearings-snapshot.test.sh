@@ -2114,6 +2114,25 @@ test_live_board_payload_carries_the_open_mrs() {
   pass "a live board payload carries the open MRs unless the check is off"
 }
 
+# A live payload whose open-MR list the row cap cut carries how many it left
+# out, so the board can say so; an uncut list carries 0.
+test_live_board_payload_counts_open_mrs_past_the_cap() {
+  local home fakebin out
+  home=$(make_home mrs-payload-cut); write_fixture "$home"
+  fakebin=$(make_fakebin "$home"); : > "$home/net.log"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2026-07-11T18:00:00Z NET_LOG="$home/net.log" \
+    FAKE_GLAB_MANY=13 FM_BEARINGS_MRS=11 FM_BEARINGS_BOARD_MR_CHECK=1 "$ROOT/bin/fm-bearings-board-payload.sh" 2>/dev/null) \
+    || fail "the live payload failed"
+  printf '%s' "$out" | jq -e '(.open_mrs | length) == 11 and .open_mrs_more == 2' >/dev/null \
+    || fail "a cut list must carry the count it left out: $out"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_BEARINGS_NOW=2026-07-11T18:00:00Z NET_LOG="$home/net.log" \
+    FAKE_GLAB_MANY=13 FM_BEARINGS_BOARD_MR_CHECK=1 "$ROOT/bin/fm-bearings-board-payload.sh" 2>/dev/null) \
+    || fail "the live payload failed"
+  printf '%s' "$out" | jq -e '(.open_mrs | length) == 13 and .open_mrs_more == 0' >/dev/null \
+    || fail "an uncut list must carry 0 left out: $out"
+  pass "a live board payload counts the open MRs the row cap left out"
+}
+
 # GitLab keeps an MR "opened" after its project is archived, and the list
 # filter for that is not honoured everywhere, so the snapshot asks the project
 # API once per project and drops an MR whose project is archived. A project it
@@ -2157,9 +2176,24 @@ test_include_mrs_reads_detail_for_every_listed_mr() {
     || fail "--include-mrs run failed"
   printf '%s' "$json" | jq -e '(.open_mrs | length) == 11 and all(.open_mrs[]; .state | contains("CI passing"))' >/dev/null \
     || fail "every kept MR must carry its CI: $json"
+  printf '%s' "$json" | jq -e '.open_mrs_total == 13 and (.mrs | contains("showing 11 of 13 open MR(s)"))' >/dev/null \
+    || fail "a cut list must count the MRs it left out: $json"
   [ "$(grep -c 'projects/42/merge_requests/9[0-9]*$' "$home/net.log")" = 11 ] \
     || fail "only the kept MRs need a detail call: $(cat "$home/net.log")"
   pass "--include-mrs reads CI and approvals for every listed MR, a few at a time"
+}
+
+# The default row cap keeps more than 20 MRs, so a list of 23 (the count that
+# once lost three MRs off the board) is shown whole and counted as uncut.
+test_include_mrs_default_cap_keeps_23_mrs() {
+  local home fakebin json
+  home=$(make_home mrs-23); write_fixture "$home"
+  fakebin=$(make_fakebin "$home"); : > "$home/net.log"
+  json=$(FAKE_GLAB_MANY=23 run "$home" "$fakebin" --include-mrs --json 2>/dev/null) \
+    || fail "--include-mrs run failed"
+  printf '%s' "$json" | jq -e '(.open_mrs | length) == 23 and .open_mrs_total == 23 and (.mrs | contains("showing") | not)' \
+    >/dev/null || fail "the default cap must keep all 23 MRs: $json"
+  pass "--include-mrs keeps 23 MRs under the default row cap"
 }
 
 # Detail replies carry whole MR objects, so the map of every listed MR's detail
@@ -5052,12 +5086,14 @@ fm_test_run \
   test_include_mrs_ignores_records_the_view_does_not_show \
   test_include_mrs_drops_archived_project_mrs \
   test_include_mrs_reads_detail_for_every_listed_mr \
+  test_include_mrs_default_cap_keeps_23_mrs \
   test_include_mrs_projects_a_detail_map_past_the_argument_limit \
   test_include_mrs_failure_degrades \
   test_include_mrs_an_underway_row_names_its_recorded_mr \
   test_include_mrs_lists_an_mr_another_row_only_waits_on \
   test_underway_rows_name_the_mr_and_wait_in_plain_words \
   test_live_board_payload_carries_the_open_mrs \
+  test_live_board_payload_counts_open_mrs_past_the_cap \
   test_include_prs_maps_custom_branch_prefix_to_task \
   test_partial_github_failure_degrades \
   test_perl_fallback_bounds_github_call \

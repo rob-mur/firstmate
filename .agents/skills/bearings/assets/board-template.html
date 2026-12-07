@@ -951,12 +951,15 @@ button.bb-decision__link { background: none; border: 0; padding: 0; text-align: 
 
   /* The captain's open GitLab MRs that no task records: each row shows its
      title, one state line and its full URL, always visible. They are not
-     decisions, so they never join Captain's Call or its priority order. */
+     decisions, so they never join Captain's Call or its priority order.
+     When the snapshot's row cap cut the list, a closing row says how many
+     were left out, so no MR goes missing without a word. */
   var openMrsList = document.getElementById("bb-open-mrs-list");
   var openMrsShown = "";
   function renderOpenMrs() {
     var rows = Array.isArray(data.open_mrs) ? data.open_mrs : [];
-    var sig = JSON.stringify(rows);
+    var more = typeof data.open_mrs_more === "number" && data.open_mrs_more > 0 ? data.open_mrs_more : 0;
+    var sig = JSON.stringify([rows, more]);
     if (sig === openMrsShown) return;
     openMrsShown = sig;
     while (openMrsList.children.length) openMrsList.removeChild(openMrsList.children[0]);
@@ -968,7 +971,16 @@ button.bb-decision__link { background: none; border: 0; padding: 0; text-align: 
       appendLinks(li, { pr_url: m.url });
       openMrsList.appendChild(li);
     });
-    document.getElementById("bb-open-mrs").hidden = !rows.length;
+    if (more) {
+      var cut = el("li", "bb-waiting__row");
+      cut.setAttribute("data-open-mr-more", String(more));
+      cut.appendChild(el("span", "bb-waiting__title",
+        "Showing " + rows.length + " of " + (rows.length + more) + " open MRs"));
+      cut.appendChild(el("span", "bb-waiting__why",
+        more + " more not listed here"));
+      openMrsList.appendChild(cut);
+    }
+    document.getElementById("bb-open-mrs").hidden = !rows.length && !more;
   }
   renderOpenMrs();
 
