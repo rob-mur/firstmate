@@ -1,0 +1,44 @@
+# Fork-only pre-flight: runs continuous-delivery's ci:commit verb (devenv.nix) on
+# pull requests into main and by hand. No branch protection requires it, so it
+# gates nothing yet.
+#
+# Recorded deviations from continuous-delivery's conventions:
+# - This caller is hand-written. cd-pipeline renders callers for Forgejo only, and
+#   GitHub cannot `uses:` its reusable workflows (G1):
+#   https://forgejo.clarob.uk/rob/continuous-delivery/issues/1267
+# - The job installs Nix and devenv itself, because GitHub-hosted runners start
+#   empty and the runner contract assumes a machine that already has them (G2):
+#   https://forgejo.clarob.uk/rob/continuous-delivery/issues/1268
+#
+# Safety: pull_request only (never pull_request_target), read-only token, no
+# secrets, GitHub-hosted runner, every action pinned by full commit SHA.
+name: cd-commit
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cd-commit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  ci-commit:
+    name: ci:commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # G2 (https://forgejo.clarob.uk/rob/continuous-delivery/issues/1268): install
+      # Nix and the devenv release devenv.yaml's require_version allows, pinned by SHA.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://devenv.cachix.org
+            extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
+      - name: Install devenv 2.1.2
+        run: nix profile install github:cachix/devenv/ea3d94ac9d6bf6a1313773170122ca4e2ef5a0be # v2.1.2
+      - name: devenv tasks run ci:commit
+        run: devenv tasks run ci:commit
