@@ -1,0 +1,14 @@
+# Fingerprints cd-pipeline's ci:commit:secret-scan (gitleaks) accepts as not secret.
+# Each is a test fixture or a false positive, checked by hand:
+# fake 32-hex value in a test
+tests/fm-agy-primary.test.sh:generic-api-key:772
+# fake inherited-secret marker in a test
+tests/fm-backend-t3code.test.sh:generic-api-key:1941
+# fake key and secret values that a test proves never reach argv
+tests/fm-dispatch-resolve.test.sh:generic-api-key:284
+tests/fm-dispatch-resolve.test.sh:generic-api-key:661
+# jq filter on a decision_key field
+tests/fm-bearings-snapshot.test.sh:generic-api-key:4978
+tests/fm-bearings-snapshot.test.sh:generic-api-key:4984
+# JSON fixture with a "key" field
+tests/fm-bearings-board.test.sh:generic-api-key:2843
