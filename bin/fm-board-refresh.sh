@@ -574,10 +574,18 @@ inputs_unchanged() {  # <signature>
     && [ $(($(date +%s) - $(mtime "$INPUTS"))) -lt "$MAX_AGE" ]
 }
 
+# Mark the lock as still in use. take_lock reclaims a lock older than LOCK_TTL,
+# so the holder touches it while it waits and between the stages of each pass:
+# a pass that outlasts MIN_INTERVAL never waits, and back-to-back passes would
+# otherwise let the lock age out under a live holder.
+hold_lock() {
+  touch "$LOCK" 2>/dev/null || true
+}
+
 # Sleep until <epoch>, keeping the lock fresh so a long wait is never reclaimed.
 wait_until() {  # <epoch>
   while [ "$(date +%s)" -lt "$1" ]; do
-    touch "$LOCK" 2>/dev/null || true
+    hold_lock
     sleep 1
   done
 }
@@ -598,7 +606,9 @@ refresh_once() {
     log_skip "skipped: lavish-axi is not on PATH and no earlier refresh recorded where it is"
     return 1
   fi
+  hold_lock
   publish_verdicts
+  hold_lock
   inputs=$(input_signature 2>/dev/null) || inputs=
   if [ "$FORCE" != 1 ] && inputs_unchanged "$inputs"; then
     log_skip "skipped: no input changed since the last pass"
@@ -613,6 +623,7 @@ refresh_once() {
     log_failure "payload generation failed"
     return 1
   fi
+  hold_lock
   [ -z "$inputs" ] || printf '%s\n' "$inputs" >"$INPUTS"
   sum=$( { jq -S -c 'del(.generated)' "$tmp"; cksum < "$TEMPLATE" 2>/dev/null
            "$SCRIPT_DIR/fm-bearings-board.sh" broken-verdicts 2>/dev/null; } \
