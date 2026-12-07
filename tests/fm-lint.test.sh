@@ -846,6 +846,126 @@ test_list_files_respects_changed_mode() {
   pass "fm-lint.sh --list-files reports the would-be changed set in changed mode"
 }
 
+# fm_lint_base_fixture <dir>: a repository whose local main runs far ahead of
+# origin/main, the shape every home has because work lands locally long before
+# it is pushed. Local main changes a sourced helper and the lint owner itself,
+# so diffing a branch against origin/main's merge-base selects the full set.
+# Prints nothing; callers branch from main (or local/patches) and list files.
+fm_lint_base_fixture() {
+  local repo=$1 i
+  mkdir -p "$repo/bin/backends" "$repo/tests"
+  cp "$LINT" "$repo/bin/fm-lint.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/tests/noop.test.sh"
+  printf '#!/usr/bin/env bash\nhelper_value=1\n' > "$repo/bin/helper.sh"
+  cat > "$repo/bin/consumer.sh" <<'SH'
+#!/usr/bin/env bash
+# shellcheck source=bin/helper.sh
+. bin/helper.sh
+printf '%s\n' "$helper_value"
+SH
+  for i in $(seq -w 1 40); do
+    printf '#!/usr/bin/env bash\nprintf "%s\\n"\n' "$i" > "$repo/bin/f$i.sh"
+  done
+  git -C "$repo" init -q -b main
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m origin
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  for i in $(seq -w 1 30); do
+    printf '# landed %s\n' "$i" >> "$repo/bin/f$i.sh"
+    git -C "$repo" commit -q -am "landed $i"
+  done
+  printf 'helper_value=2\n' >> "$repo/bin/helper.sh"
+  git -C "$repo" commit -q -am "landed helper change"
+  printf '# landed lint tweak\n' >> "$repo/bin/fm-lint.sh"
+  git -C "$repo" commit -q -am "landed lint change"
+}
+
+# fm_lint_base_list <repo> [stderr-file]: the changed-mode file set a local
+# branch would lint, one path per line.
+fm_lint_base_list() {
+  local repo=$1 err=${2:-/dev/null}
+  GITHUB_ACTIONS='' CI='' "$repo/bin/fm-lint.sh" --list-files 2> "$err"
+}
+
+# Work-budget regression guard: the local gate once diffed every branch against
+# origin/main, which in a home runs hundreds of commits behind local main, so
+# nearly every branch looked like a lint-definition or sourced-helper change and
+# paid for the full canonical lint. Each case counts the files changed mode
+# selects; the old origin/main-only base selects the whole fixture (45 files).
+test_changed_mode_uses_the_nearest_base() {
+  local tmp repo listed err
+  fm_git_identity
+  tmp=$(fm_test_tmproot fm-lint-nearest-base)
+  repo="$tmp/repo"
+  err="$tmp/err"
+  fm_lint_base_fixture "$repo"
+
+  # A branch from local main that touches one file lints exactly that file.
+  git -C "$repo" checkout -q -b feature main
+  printf '# feature\n' >> "$repo/bin/f35.sh"
+  git -C "$repo" commit -q -am feature
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$listed" = "bin/f35.sh" ] \
+    || fail "changed mode did not diff against local main, the nearest base"$'\n'"got $(printf '%s\n' "$listed" | grep -c .) files: $listed"$'\n'"$(cat "$err")"
+  assert_not_contains "$(cat "$err")" "full canonical lint" "changed mode upgraded to full lint against a far base"
+
+  # A branch started from a branch ahead of main (a home's start branch, here
+  # local/patches) uses it when it is the branch's upstream ...
+  git -C "$repo" checkout -q -b local/patches main
+  printf 'helper_value=3\n' >> "$repo/bin/helper.sh"
+  git -C "$repo" commit -q -am "carried helper patch"
+  git -C "$repo" checkout -q -b worker-upstream local/patches
+  git -C "$repo" branch -q --set-upstream-to=local/patches worker-upstream
+  printf '# worker\n' >> "$repo/bin/f36.sh"
+  git -C "$repo" commit -q -am worker
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$listed" = "bin/f36.sh" ] \
+    || fail "changed mode ignored the branch's upstream as a nearer base"$'\n'"got: $listed"$'\n'"$(cat "$err")"
+
+  # ... or when the home names it with git config fm-lint.baseRef.
+  git -C "$repo" checkout -q -b worker-config local/patches
+  printf '# worker\n' >> "$repo/bin/f37.sh"
+  git -C "$repo" commit -q -am worker
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$(printf '%s\n' "$listed" | grep -c .)" -gt 1 ] \
+    || fail "fixture lost its far-base shape: an unconfigured start branch should still widen"
+  git -C "$repo" config fm-lint.baseRef local/patches
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$listed" = "bin/f37.sh" ] \
+    || fail "changed mode ignored a configured fm-lint.baseRef"$'\n'"got: $listed"$'\n'"$(cat "$err")"
+  git -C "$repo" config --unset-all fm-lint.baseRef
+
+  # A branch's own pushed copy is never a base: it would hide earlier commits.
+  git -C "$repo" checkout -q -b own-copy main
+  printf '# own\n' >> "$repo/bin/f38.sh"
+  git -C "$repo" commit -q -am own
+  git -C "$repo" update-ref refs/remotes/origin/own-copy HEAD
+  git -C "$repo" config branch.own-copy.remote origin
+  git -C "$repo" config branch.own-copy.merge refs/heads/own-copy
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$listed" = "bin/f38.sh" ] \
+    || fail "changed mode diffed against the branch's own pushed copy"$'\n'"got: $listed"
+
+  # A genuine lint-definition change on the branch still upgrades to full lint.
+  git -C "$repo" checkout -q -b lint-change main
+  printf '# branch lint change\n' >> "$repo/bin/fm-lint.sh"
+  git -C "$repo" commit -q -am "lint change"
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$(printf '%s\n' "$listed" | grep -c .)" -eq 45 ] \
+    || fail "a branch lint-definition change did not upgrade to the full set"$'\n'"got: $listed"
+  assert_contains "$(cat "$err")" "lint definition files changed" "definition upgrade note missing"
+
+  # So does a genuine sourced-helper change.
+  git -C "$repo" checkout -q -b helper-change main
+  printf 'helper_value=4\n' >> "$repo/bin/helper.sh"
+  git -C "$repo" commit -q -am "helper change"
+  listed=$(fm_lint_base_list "$repo" "$err")
+  [ "$(printf '%s\n' "$listed" | grep -c .)" -eq 45 ] \
+    || fail "a branch sourced-helper change did not upgrade to the full set"$'\n'"got: $listed"
+  pass "changed mode diffs against the nearest base and lints only the branch's own files"
+}
+
 fm_lint_assert_flag_log() {
   local flag_log=$1 expected_follow=$2 expected_exclude=$3
   [ -s "$flag_log" ] || fail "ShellCheck was not invoked; flag log is empty"
@@ -2490,6 +2610,7 @@ test_non_dot_decimal_locale_finishes
 test_private_mode_never_continues_as_owner
 test_zero_changed_files_exits_clean
 test_list_files_respects_changed_mode
+test_changed_mode_uses_the_nearest_base
 test_changed_mode_drops_external_sources_and_excludes_cross_file_codes
 test_changed_mode_invokes_shellcheck_once_per_root
 test_ci_keeps_external_sources_without_local_exclusions

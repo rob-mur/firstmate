@@ -23,11 +23,15 @@
 # With no explicit paths, the file set and source-following posture depend
 # on context:
 #   - In CI without --changed, on the main branch, or when no merge-base
-#     against origin/main (or local main) can be found, it lints the full
+#     against any candidate base can be found, it lints the full
 #     canonical set: bin/*.sh bin/backends/*.sh tests/*.sh, with
 #     --external-sources and full dataflow first. Main-push CI and any run
 #     that changes lint tooling keep this full gate; memory failures may take
 #     the narrower retry below.
+#   - "The merge-base" below is the nearest one between HEAD and any
+#     candidate base (origin/main, local main, a distinct upstream, or a
+#     `git config fm-lint.baseRef` value); fm_lint_changed_merge_base owns
+#     the rule.
 #   - --changed (CI pull requests) lints only the canonical-set files changed
 #     since the merge-base, still with --external-sources and full dataflow, so
 #     the PR gate stays source-aware on the files it checks. If a lint-definition
@@ -840,20 +844,47 @@ if [ "$FAST" -eq 1 ] && { [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true
   exit 2
 fi
 
-# fm_lint_changed_base_ref prints the ref to diff the working branch against:
-# the local origin/main tracking ref when present, else local main. Returns
-# nonzero when neither is resolvable, which the caller treats as "no
-# merge-base found" and falls back to a full lint.
-fm_lint_changed_base_ref() {
-  if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
-    printf 'origin/main\n'
-    return 0
+# fm_lint_changed_base_candidates prints the refs changed-file mode may diff
+# against, in preference order: origin/main, local main, the current branch's
+# upstream when that upstream is a different branch (a branch's own pushed
+# copy would hide its earlier commits), and every `git config fm-lint.baseRef`
+# value, which lets a home name the branch its workers start from.
+fm_lint_changed_base_candidates() {
+  local ref branch upstream
+  for ref in origin/main main; do
+    git rev-parse --verify -q "$ref" >/dev/null 2>&1 && printf '%s\n' "$ref"
+  done
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=
+  upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=
+  if [ -n "$upstream" ] && [ "$upstream" != "$branch" ] && [ "${upstream#*/}" != "$branch" ]; then
+    printf '%s\n' "$upstream"
   fi
-  if git rev-parse --verify -q main >/dev/null 2>&1; then
-    printf 'main\n'
-    return 0
-  fi
-  return 1
+  git config --get-all fm-lint.baseRef 2>/dev/null | while IFS= read -r ref; do
+    [ -n "$ref" ] && git rev-parse --verify -q "$ref" >/dev/null 2>&1 && printf '%s\n' "$ref"
+  done
+  return 0
+}
+
+# fm_lint_changed_merge_base prints the nearest merge-base between HEAD and
+# any candidate base. Homes land work on local main long before origin/main
+# moves, so diffing against origin/main alone made nearly every branch look
+# like a lint-definition or sourced-helper change and upgraded it to the full
+# set. A later candidate's merge-base replaces the current one only when it
+# descends from it, so the chosen base is never older than origin/main's and
+# a diverged candidate is ignored. Returns nonzero when no candidate yields a
+# merge-base, which the caller treats as "no merge-base found".
+fm_lint_changed_merge_base() {
+  local ref best='' candidate
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    candidate=$(git merge-base "$ref" HEAD 2>/dev/null) || continue
+    [ -n "$candidate" ] || continue
+    if [ -z "$best" ] || git merge-base --is-ancestor "$best" "$candidate" 2>/dev/null; then
+      best=$candidate
+    fi
+  done < <(fm_lint_changed_base_candidates)
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
 }
 
 # fm_lint_is_canonical_root tests membership in the canonical set (a direct
@@ -1005,8 +1036,7 @@ else
     want_changed=1
   fi
   if [ "$want_changed" -eq 1 ]; then
-    base_ref=$(fm_lint_changed_base_ref) || base_ref=
-    [ -z "$base_ref" ] || merge_base=$(git merge-base "$base_ref" HEAD 2>/dev/null) || merge_base=
+    merge_base=$(fm_lint_changed_merge_base) || merge_base=
     if [ -n "$merge_base" ]; then
       if fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
@@ -1018,7 +1048,7 @@ else
         full_lint=0
       fi
     elif [ "$FORCE_CHANGED" -eq 1 ]; then
-      printf 'fm-lint.sh: --changed needs a merge-base against origin/main or main.\n' >&2
+      printf 'fm-lint.sh: --changed needs a merge-base against origin/main, main, or a configured base.\n' >&2
       exit 2
     fi
   fi
