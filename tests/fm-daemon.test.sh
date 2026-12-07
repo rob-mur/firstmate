@@ -1287,6 +1287,48 @@ test_housekeeping_captain_held_silenced_only_by_an_away_record() {
   pass "housekeeping silences a captain hold only under an away record, never under quiet mode's"
 }
 
+# A `[wait=captain-review]` pause is a declared wait, so it classifies as pause,
+# but the wait is owed by the captain: the classification and the re-surfaced
+# digest line name the captain's review and ask for a captain card instead of
+# an external dependency or a wedge, and only an away record silences it.
+test_captain_review_wait_names_the_captain_and_is_silenced_only_while_away() {
+  local mode dir state fakebin win pane key out line
+  line='paused [wait=captain-review] [at=1]: PR https://forge.example/demo/pull/9 held as Draft'
+  dir=$(make_supercase stale-captain-review)
+  state="$dir/state"
+  printf '%s\n' "$line" > "$state/review-w9c.status"
+  out=$(FM_STATE_OVERRIDE="$state" classify_stale "sess:fm-review-w9c" "$state")
+  case "$out" in "pause|"*"awaiting the captain's review"*) ;; *) fail "a captain-review wait did not classify as a pause owed by the captain: $out" ;; esac
+  case "$out" in *"awaiting external"*) fail "a captain-review wait classified as an external wait: $out" ;; esac
+  for mode in none away quiet; do
+    dir=$(make_supercase "captain-review-$mode-record")
+    state="$dir/state"; fakebin="$dir/fakebin"
+    win="sess:fm-review-w11c"; pane="$dir/pane.txt"
+    printf '%s\n' "$line" > "$state/review-w11c.status"
+    printf 'idle prompt $\n' > "$pane"
+    key=$(printf '%s' "review-w11c" | tr ':/.' '___')
+    echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$key"
+    if [ "$mode" != none ]; then
+      FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE="$mode" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+        || fail "fixture: could not record the $mode posture"
+    fi
+    PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+      FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=240 housekeeping "$state"
+    if [ "$mode" = away ]; then
+      ! grep -F "awaiting the captain's review" "$state/.subsuper-escalations" >/dev/null 2>&1 \
+        || fail "a captain-review wait was rechecked while the away record exists: $(cat "$state/.subsuper-escalations")"
+    else
+      grep -F "awaiting the captain's review" "$state/.subsuper-escalations" >/dev/null 2>&1 \
+        || fail "[$mode] a captain-review wait did not re-surface as the captain's review: $(cat "$state/.subsuper-escalations" 2>/dev/null || true)"
+      grep -F "captain card" "$state/.subsuper-escalations" >/dev/null 2>&1 \
+        || fail "[$mode] the captain-review recheck did not ask for a captain card"
+      ! grep -F "awaiting external" "$state/.subsuper-escalations" >/dev/null 2>&1 \
+        || fail "[$mode] a captain-review wait was re-surfaced as an external wait"
+    fi
+  done
+  pass "a captain-review wait is a pause owed by the captain, rechecked unless the captain is away"
+}
+
 # A crew that RESUMED - whose latest status line no longer declares the wait - drops
 # its pause tracking without escalating. The dimension pinned here is that pane busy
 # state does not GATE that clear: the status append alone ends the wait, on the
@@ -3966,6 +4008,7 @@ test_housekeeping_resumed_stale_cleared
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record
+test_captain_review_wait_names_the_captain_and_is_silenced_only_while_away
 test_housekeeping_paused_resumed_cleared
 test_housekeeping_busy_declared_wait_matures_its_window
 test_housekeeping_overdue_pause_opens_one_decision_in_away_mode

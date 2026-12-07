@@ -225,6 +225,46 @@ test_wedge_threshold_recheck_names_the_captain_for_a_held_lane() {
   pass "a captain-held lane is rechecked as a hold on the captain, never as an external wait, and never at all while the captain is away"
 }
 
+# A `[wait=captain-review]` pause reaches the same deferral as any declared
+# wait, but the wait is the captain's review, not an external dependency: the
+# recheck names that review and the captain card it needs, and like a
+# captain-held transfer it stays silent while the captain is away.
+test_wedge_threshold_recheck_names_the_captain_for_a_review_wait() {
+  local dir state fakebin out capture window key n
+  local working='state: working · source: run-step · ci running'
+  local line='paused [wait=captain-review]: PR https://forge.example/demo/pull/9 held as Draft'
+
+  dir=$(wedge_threshold_fixture captain-review-wait "$line" 2000)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  window="test:fm-wedge"; key=$(watch_window_key "$window")
+  FM_TEST_PAUSE_RESURFACE=240 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" exit \
+    || fail "a captain-review lane older than the recheck cadence was never rechecked: $(cat "$out")"
+  grep -F "awaiting the captain's review" "$out" >/dev/null \
+    || fail "the captain-review recheck did not name the captain's review: $(cat "$out")"
+  grep -F 'hold a captain card' "$out" >/dev/null \
+    || fail "the captain-review recheck did not name the captain card: $(cat "$out")"
+  grep -F 'awaiting external' "$out" >/dev/null \
+    && fail "a captain-review wait was published as a wait on an external dependency: $(cat "$out")"
+  grep -F 'possible wedge' "$out" >/dev/null \
+    && fail "a captain-review wait was reported as a possible wedge: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the captain-review recheck"
+
+  dir=$(wedge_threshold_fixture captain-review-away "$line" 2000 2000)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  write_away_record "$state"
+  n=1
+  while [ "$n" -le 2 ]; do
+    FM_TEST_PAUSE_RESURFACE=240 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" absorb \
+      || fail "a captain-review lane was rechecked at threshold $n while the away-posture record existed: $(cat "$out")"
+    n=$((n + 1))
+  done
+  [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] \
+    || fail "a captain-review lane woke the away captain: $(cat "$state/.wake-queue")"
+  [ ! -e "$state/.wedge-escalations-$key" ] \
+    || fail "a captain-review lane counted a wedge escalation while the captain was away"
+  pass "a captain-review lane is rechecked as the captain's review, never as an external wait or a wedge, and never while the captain is away"
+}
+
 # The backlog record of the same hold. Once firstmate hands a decision to the
 # captain through bin/fm-captain-hold.sh, the worker's own line stays whatever it
 # was, so a stuck worker on a stable pane reaches the wedge timer with nothing in
@@ -1222,6 +1262,7 @@ fm_test_run \
   test_wedge_threshold_defers_to_a_declared_wait_under_a_working_verdict \
   test_wedge_threshold_keeps_a_wait_past_a_default_key_answer \
   test_wedge_threshold_recheck_names_the_captain_for_a_held_lane \
+  test_wedge_threshold_recheck_names_the_captain_for_a_review_wait \
   test_wedge_threshold_defers_to_a_backlog_captain_hold \
   test_wedge_threshold_defers_to_a_parked_gate_awaiting_a_human \
   test_wedge_threshold_parked_gate_needs_an_unanswered_decision \

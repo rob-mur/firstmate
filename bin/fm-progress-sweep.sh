@@ -9,8 +9,9 @@
 # home with the opt-in config/progress-sweep flag.
 #
 # It is a pure read of structured state only, and never parses prose except
-# one narrow note match, status_is_captain_review_wait in bin/fm-classify-lib.sh,
-# because no structured marker says a pause waits on the captain's review:
+# one narrow note-match fallback in status_is_captain_review_wait
+# (bin/fm-classify-lib.sh), which reads the [wait=captain-review] tag first and
+# reads the note only on an untagged line written before the tag existed:
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind - never a title or body);
 #   - state/<id>.meta (kind, yolo, remote_host, the recorded endpoint);
@@ -53,10 +54,11 @@
 #                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row, past every typed reason above:
 #   captain-review-unheld
-#                   the declared paused: wait is for the captain's review (a
-#                   Draft PR held for human review) and no captain hold carries
-#                   it; past the grace window it is an orphan until firstmate
-#                   holds a captain card (bin/fm-captain-hold.sh hold)
+#                   the declared paused: wait is for the captain's review
+#                   ([wait=captain-review], such as a Draft PR held for human
+#                   review) and no captain hold carries it; past the grace
+#                   window it is an orphan until firstmate holds a captain
+#                   card (bin/fm-captain-hold.sh hold)
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is

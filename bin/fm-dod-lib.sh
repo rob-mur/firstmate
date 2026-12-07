@@ -106,8 +106,9 @@
 # backup namespace.
 # The two PR-based blocks require a non-draft pull request before the done
 # report, read back from the forge; a lane that deliberately holds a draft
-# declares a paused wait instead. bin/fm-pr-check.sh refuses to arm merge
-# monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
+# declares a paused wait instead (fm_dod_draft_hold_line). bin/fm-pr-check.sh
+# refuses to arm merge monitoring on a draft through the same reading
+# bin/fm-pr-merge.sh uses.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
 # brief's `## Captain's intent` subsection plus later captain words, never
 # `## Firstmate spec` and never the worker's own tradeoffs.
@@ -573,8 +574,18 @@ Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+$(fm_dod_draft_hold_line)
 EOF
+}
+
+# The draft-hold rule every PR-based block ends with: a lane that deliberately
+# keeps its PR a draft declares a paused wait instead of done, tagged
+# [wait=captain-review] when the draft waits for the captain's review, so a
+# supervisor reads that wait as owed by the captain (status_is_captain_review_wait
+# in bin/fm-classify-lib.sh owns the tag).
+fm_dod_draft_hold_line() {
+  local verb=${FM_CLASSIFY_PAUSED_VERB:-${FM_CLASSIFY_PAUSED_VERB_DEFAULT:-paused}}
+  printf '%s\n' "If you deliberately keep the PR a draft, append \`$verb [wait=captain-review] [at=<epoch>]: {PR url and why the draft is held}\` instead of done when the draft waits for the captain's review, or \`$verb [at=<epoch>]: {why the draft is held}\` when it waits on anything else."
 }
 
 # One line telling the worker to rebase with bin/fm-auto-rebase.sh, which owns
@@ -710,7 +721,7 @@ A draft cannot be merged, so a done report on one leaves the merge unasked.
 $(fm_dod_ci_wait_line) If a check fails, commit and push the fix, then wait again.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+$(fm_dod_draft_hold_line)
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 $(fm_dod_rebase_line direct-PR "$base")
 EOF
@@ -753,7 +764,7 @@ After /no-mistakes reports CI green (the CI-ready return point - do not wait for
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+$(fm_dod_draft_hold_line)
 $(fm_dod_rebase_line no-mistakes "$base")
 EOF
       ;;

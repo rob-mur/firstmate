@@ -334,31 +334,62 @@ status_is_captain_relevant() {
   _fm_classify_matches "$unstamped" "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
 }
 
-# 0 when a paused line carries the structured "[wait=job]" tag: the worker
-# declared a wait for its own running background job, so nothing may stop its
-# agent (bin/fm-park.sh refuses). The tag counts before the first colon of the
-# unstamped line or as the first thing after it; the note text is never searched.
-status_is_job_wait() {  # <status-line>
-  local __fm_jw_unstamped __fm_jw_note
-  _fm_status_unstamped "$1" __fm_jw_unstamped
-  status_is_paused "$__fm_jw_unstamped" || return 1
-  case "${__fm_jw_unstamped%%:*}" in *\[wait=job\]*) return 0 ;; esac
-  case "$__fm_jw_unstamped" in *:*) ;; *) return 1 ;; esac
-  __fm_jw_note=${__fm_jw_unstamped#*:}
-  __fm_jw_note=${__fm_jw_note#"${__fm_jw_note%%[![:space:]]*}"}
-  case "$__fm_jw_note" in \[wait=job\]*) return 0 ;; *) return 1 ;; esac
+# The kind a paused line declares with its structured "[wait=<kind>]" tag, on
+# stdout, or status 1 when the line is no pause or carries no tag. This is the
+# one parser for the tag: it counts before the first colon of the unstamped line
+# or as the first thing after it, and the note text is never searched. Kinds the
+# generated instructions write:
+#   job             the worker's own running background job (status_is_job_wait)
+#   captain-review  a PR or MR held for the captain's review, such as a Draft the
+#                   draft-hold rule or a ralph lane keeps (status_is_captain_review_wait)
+status_wait_kind() {  # <status-line>
+  local __fm_wk_unstamped __fm_wk_head __fm_wk_note
+  _fm_status_unstamped "$1" __fm_wk_unstamped
+  status_is_paused "$__fm_wk_unstamped" || return 1
+  __fm_wk_head=${__fm_wk_unstamped%%:*}
+  case "$__fm_wk_head" in
+    *\[wait=*\]*) _fm_status_wait_kind_of "${__fm_wk_head#*\[wait=}" && return 0 ;;
+  esac
+  case "$__fm_wk_unstamped" in *:*) ;; *) return 1 ;; esac
+  __fm_wk_note=${__fm_wk_unstamped#*:}
+  __fm_wk_note=${__fm_wk_note#"${__fm_wk_note%%[![:space:]]*}"}
+  case "$__fm_wk_note" in
+    \[wait=*\]*) _fm_status_wait_kind_of "${__fm_wk_note#\[wait=}" ;;
+    *) return 1 ;;
+  esac
 }
 
-# 0 when a paused line declares a wait for the captain's review: its note says
-# "human review" or "captain('s) review", case-insensitively, as the generated
-# draft-hold rule ("paused: {why the draft is held}") and ralph briefs ("held as
-# Draft for human review") phrase it. No structured marker for this wait exists,
-# so this is the one deliberately narrow note-text read; a [wait=job] line is
-# the worker's own job and never matches. bin/fm-progress-sweep.sh is its caller.
+# Print the kind from the text that follows "[wait=" up to the closing bracket;
+# 1 when that kind is empty or not a plain lowercase slug.
+_fm_status_wait_kind_of() {  # <text-after-open>
+  local kind=${1%%]*}
+  [ "$kind" != "$1" ] || return 1
+  case "$kind" in ''|*[!a-z0-9-]*) return 1 ;; esac
+  printf '%s\n' "$kind"
+}
+
+# 0 when a paused line carries the "[wait=job]" tag: the worker declared a wait
+# for its own running background job, so nothing may stop its agent
+# (bin/fm-park.sh refuses).
+status_is_job_wait() {  # <status-line>
+  [ "$(status_wait_kind "$1")" = job ]
+}
+
+# 0 when a paused line declares a wait for the captain's review: a wait the
+# captain owes, not a stuck worker. The "[wait=captain-review]" tag is the
+# structured answer. A line with no wait tag at all falls back to one narrow
+# note-text read kept only for status lines written before the tag existed: its
+# note says "human review" or "captain('s) review", case-insensitively. A line
+# tagged with any other kind, such as [wait=job], never matches. Callers:
+# bin/fm-progress-sweep.sh, and the stale-pane paths of bin/fm-watch.sh and
+# bin/fm-supervise-daemon.sh.
 status_is_captain_review_wait() {  # <status-line>
-  local __fm_rw_unstamped __fm_rw_note
+  local __fm_rw_kind __fm_rw_unstamped __fm_rw_note
   status_is_paused "$1" || return 1
-  status_is_job_wait "$1" && return 1
+  if __fm_rw_kind=$(status_wait_kind "$1"); then
+    [ "$__fm_rw_kind" = captain-review ]
+    return
+  fi
   _fm_status_unstamped "$1" __fm_rw_unstamped
   case "$__fm_rw_unstamped" in *:*) ;; *) return 1 ;; esac
   __fm_rw_note=${__fm_rw_unstamped#*:}
