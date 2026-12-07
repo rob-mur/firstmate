@@ -156,6 +156,32 @@ test_sweep_paused_held_blocked_rows_have_reasons() {
   pass "sweep: a paused, a held, and a blocked row each carry a typed reason"
 }
 
+# A worker that stopped to wait for the captain's review - the ralph shape
+# that parked five Draft MRs with no card - is an orphan until firstmate holds
+# a captain card for it; an ordinary external wait, a job wait that merely
+# mentions review, an unexpired grace window, and an active captain hold are not.
+test_sweep_captain_review_wait_needs_a_captain_card() {
+  local home out
+  home=$(make_home pred-review)
+  add_inflight "$home" review %96 "paused [at=$OLD]: PR https://forge.example/demo/-/merge_requests/944 held as Draft for human review - QA all 7 items pass"
+  add_inflight "$home" carded %97 "paused [at=$OLD]: PR https://forge.example/demo/-/merge_requests/943 held as Draft for human review - CI green"
+  axi "$home" hold carded --kind captain --reason "review the Draft MR"
+  add_inflight "$home" external %98 "paused [at=$OLD]: PR https://forge.example/demo/-/merge_requests/945 held as Draft for human review"
+  axi "$home" hold external --kind external --reason "mis-kinded hold"
+  add_inflight "$home" job %99 "paused [wait=job] [at=$OLD]: ci-wait before the human review round"
+  add_inflight "$home" upstream %100 "paused [at=$OLD]: upstream CI queued for runners"
+  add_inflight "$home" fresh %101 "paused [at=$(date +%s)]: waiting on the captain's review of the Draft PR"
+  touch "$home/state/fresh.status"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan captain-review-unheld" "$(row_of "$out" review)" "a captain-review wait with no captain card must be an orphan"
+  assert_equals "progressing hold-captain" "$(row_of "$out" carded)" "a captain-review wait with a captain card is progressing"
+  assert_equals "orphan captain-review-unheld" "$(row_of "$out" external)" "only a captain hold carries a captain-review wait"
+  assert_equals "progressing paused" "$(row_of "$out" job)" "a job wait that mentions review is still the worker's own wait"
+  assert_equals "progressing paused" "$(row_of "$out" upstream)" "an external wait stays a typed reason"
+  assert_equals "progressing grace" "$(row_of "$out" fresh)" "a just-declared review wait gets the grace window for firstmate to hold a card"
+  pass "sweep: a captain-review wait with no captain card is an orphan"
+}
+
 test_sweep_grace_and_live_worker_reasons() {
   local home out
   home=$(make_home pred-grace)
@@ -556,6 +582,7 @@ test_heartbeat_sweep_is_off_without_the_switch() {
 fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
+  test_sweep_captain_review_wait_needs_a_captain_card \
   test_sweep_grace_and_live_worker_reasons \
   test_sweep_finished_and_unanswered_live_workers \
   test_sweep_worker_exited_to_shell_is_an_orphan \

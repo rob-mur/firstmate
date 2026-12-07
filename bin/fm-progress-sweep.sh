@@ -8,7 +8,9 @@
 # (bin/fm-watch.sh) turns each orphan into a `check: progress-orphan` wake in a
 # home with the opt-in config/progress-sweep flag.
 #
-# It is a pure read of structured state only, and never parses prose:
+# It is a pure read of structured state only, and never parses prose except
+# one narrow note match, status_is_captain_review_wait in bin/fm-classify-lib.sh,
+# because no structured marker says a pause waits on the captain's review:
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind - never a title or body);
 #   - state/<id>.meta (kind, yolo, remote_host, the recorded endpoint);
@@ -32,8 +34,10 @@
 # Typed reasons an In-flight row is progressing, checked in this order:
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
-#                   plain hold for a dated hold with no kind)
-#   paused          the status log's current declared paused: wait
+#                   plain hold for a dated hold with no kind); a wait for the
+#                   captain's review counts only under a captain hold
+#   paused          the status log's current declared paused: wait, unless it
+#                   waits for the captain's review (see captain-review-unheld)
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
@@ -48,6 +52,11 @@
 #   idle-watched    a live, idle worker whose current declaration is not
 #                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row, past every typed reason above:
+#   captain-review-unheld
+#                   the declared paused: wait is for the captain's review (a
+#                   Draft PR held for human review) and no captain hold carries
+#                   it; past the grace window it is an orphan until firstmate
+#                   holds a captain card (bin/fm-captain-hold.sh hold)
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is
@@ -235,12 +244,22 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     [ -z "$(fm_meta_get "$meta" remote_host)" ] || continue
   fi
   if [ "$blocked" = yes ]; then emit progressing "$id" blocked-by; continue; fi
-  if [ "$held" = yes ]; then
+  wait_line=$(status_declared_wait_line "$STATE/$id.status")
+  review_wait=0
+  status_is_captain_review_wait "$wait_line" && review_wait=1
+  if [ "$held" = yes ] && { [ "$review_wait" -eq 0 ] || [ "$hold_kind" = captain ]; }; then
     case "$hold_kind" in ''|-) emit progressing "$id" hold ;; *) emit progressing "$id" "hold-$hold_kind" ;; esac
     continue
   fi
-  wait_line=$(status_declared_wait_line "$STATE/$id.status")
   if status_is_captain_held "$wait_line"; then emit progressing "$id" captain-held; continue; fi
+  if [ "$review_wait" -eq 1 ]; then
+    if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then
+      emit progressing "$id" grace
+    else
+      emit orphan "$id" captain-review-unheld
+    fi
+    continue
+  fi
   if status_is_paused "$wait_line"; then emit progressing "$id" paused; continue; fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
   if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi

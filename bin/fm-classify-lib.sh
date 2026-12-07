@@ -349,6 +349,26 @@ status_is_job_wait() {  # <status-line>
   case "$__fm_jw_note" in \[wait=job\]*) return 0 ;; *) return 1 ;; esac
 }
 
+# 0 when a paused line declares a wait for the captain's review: its note says
+# "human review" or "captain('s) review", case-insensitively, as the generated
+# draft-hold rule ("paused: {why the draft is held}") and ralph briefs ("held as
+# Draft for human review") phrase it. No structured marker for this wait exists,
+# so this is the one deliberately narrow note-text read; a [wait=job] line is
+# the worker's own job and never matches. bin/fm-progress-sweep.sh is its caller.
+status_is_captain_review_wait() {  # <status-line>
+  local __fm_rw_unstamped __fm_rw_note
+  status_is_paused "$1" || return 1
+  status_is_job_wait "$1" && return 1
+  _fm_status_unstamped "$1" __fm_rw_unstamped
+  case "$__fm_rw_unstamped" in *:*) ;; *) return 1 ;; esac
+  __fm_rw_note=${__fm_rw_unstamped#*:}
+  __fm_rw_note=$(printf '%s' "$__fm_rw_note" | tr '[:upper:]' '[:lower:]')
+  case "$__fm_rw_note" in
+    *"human review"*|*"captain review"*|*"captain's review"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the
