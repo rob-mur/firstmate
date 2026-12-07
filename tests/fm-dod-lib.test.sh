@@ -747,6 +747,19 @@ test_worker_role_names_skill_and_fallback_file() {
   pass "worker role names the skill and its fallback skill file"
 }
 
+# The skill the worker role points to is where a Firstmate worker reads how to
+# lint. It must steer workers to the changed-mode lint entry point and away from
+# raw ShellCheck over large files, which cost minutes of CPU per run.
+test_worker_skill_names_changed_mode_lint() {
+  local path
+  path="$ROOT/.agents/skills/firstmate-coding-guidelines/SKILL.md"
+  assert_grep "Lint with \`bin/fm-lint.sh\` in its default changed mode" "$path" \
+    "coding guidelines do not tell workers to lint with fm-lint.sh changed mode"
+  assert_grep "Never run raw \`shellcheck\` over the tree or over a large test file" "$path" \
+    "coding guidelines do not warn workers off raw shellcheck on large files"
+  pass "worker coding guidelines name changed-mode fm-lint.sh and forbid raw shellcheck"
+}
+
 # forge=external: a review tool uploads its own snapshot, so nothing is pushed.
 # The fixtures name an invented tool and an RFC 6761 reserved host only.
 EXT_CFG="$TMP_ROOT/external-config"
@@ -857,5 +870,6 @@ test_external_review_done_without_backup_is_accepted_on_the_url
 test_external_review_done_with_backup_needs_the_copy
 
 test_worker_role_names_skill_and_fallback_file
+test_worker_skill_names_changed_mode_lint
 
 echo "all fm-dod-lib tests passed"
