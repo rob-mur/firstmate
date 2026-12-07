@@ -3,6 +3,8 @@
 // asserted through the real template rather than by reading its source.
 //
 // Usage: node board-render-harness.mjs <built-board.html>
+// BOARD_HASH, BOARD_SEARCH and BOARD_REFERRER set the board frame's own
+// location hash and query and the address that framed it, as Lavish would.
 // The payload is read from the bearings-board.data.js file the build writes
 // beside the page, the way the page's own <script src> loads it.
 // Prints one JSON document:
@@ -11,7 +13,7 @@
 //     charted:[{title,sub,badges,pickable}], call:[{key,links:[{href,text,action}],
 //     pages:[{page,text}],notes:[text],options:[{value,label,aside,rec}],
 //     answer_box:null|{tag,name,label,placeholder,before_aside}}],
-//     empty, more, error }
+//     empty, more, page:{shown,title}, error }
 import { readFileSync } from "node:fs";
 
 const html = readFileSync(process.argv[2], "utf8");
@@ -32,6 +34,7 @@ class Node {
     this.checked = false;
     this.classList = {
       add: (c) => { this.className = (this.className + " " + c).trim(); },
+      remove: (c) => { this.className = this.className.split(/\s+/).filter((x) => x && x !== c).join(" "); },
       contains: (c) => this.className.split(/\s+/).includes(c),
       toggle: (c, force) => {
         const classes = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -81,6 +84,7 @@ const byId = new Map();
 globalThis.document = {
   createElement: (tag) => new Node(tag),
   addEventListener() {},
+  referrer: process.env.BOARD_REFERRER || "",
   // Lazily mint any element the page asks for: the shim tracks whatever ids
   // the shipped template actually uses instead of pinning a fixed list.
   getElementById: (id) => {
@@ -97,7 +101,10 @@ globalThis.document = {
     return byId.get(id);
   },
 };
-globalThis.window = { addEventListener() {} };
+globalThis.window = {
+  addEventListener() {},
+  location: { hash: process.env.BOARD_HASH || "", search: process.env.BOARD_SEARCH || "" },
+};
 globalThis.TextEncoder = TextEncoder;
 // The page polls its data file for live updates; one render needs no polling.
 globalThis.setInterval = () => 0;
@@ -206,5 +213,12 @@ const open_mrs = {
 const empty = ch.children.filter((c) => c.className.includes("bb-empty")).map((c) => c.textContent);
 const more = ch.children.filter((c) => c.className.includes("bb-morechip")).map((c) => c.textContent);
 
+// The board page shown in place, if any, by its title in the page view.
+const pageView = byId.get("bb-pageview");
+const page = {
+  shown: pageView ? pageView.hidden === false : false,
+  title: (byId.get("bb-page-title") || new Node("div")).textContent,
+};
+
 process.stdout.write(
-  JSON.stringify({ stats, waiting, open_mrs, captains_call, underway, charted, call, empty, more, error: errorText }) + "\n");
+  JSON.stringify({ stats, waiting, open_mrs, captains_call, underway, charted, call, empty, more, page, error: errorText }) + "\n");
