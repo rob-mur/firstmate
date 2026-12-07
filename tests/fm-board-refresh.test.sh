@@ -196,6 +196,40 @@ test_the_throttle_defers_a_refresh_and_the_lock_hands_it_on() {
   pass "the throttle defers a refresh and the lock hands a request on"
 }
 
+# A pass that outlasts the throttle never waits, so nothing else refreshes the
+# lock. Back-to-back passes must still keep it fresh: once it ages past the
+# lock TTL a second refresher reclaims it and both run passes at once.
+test_back_to_back_passes_keep_the_lock_from_a_second_refresher() {
+  local home first
+  home=$(make_home lockheld)
+  build_initial_board "$home"
+  cat > "$home/slow-payload" <<SH
+#!/usr/bin/env bash
+echo "\$PPID" >> "$home/payload-owners"
+n=\$(wc -l < "$home/payload-owners")
+sleep 1
+if [ "\$n" -lt 6 ]; then
+  printf 'task=t%s\nrepo=alpha\nkind=ship\nwindow=x\n' "\$n" > "$home/state/t\$n.meta"
+  : > "$home/state/.board-refresh.pending"
+fi
+exec "$ROOT/bin/fm-bearings-board-payload.sh" "\$@"
+SH
+  chmod +x "$home/slow-payload"
+  add_task "$home" t0
+  FM_BOARD_REFRESH_PAYLOAD="$home/slow-payload" FM_BOARD_REFRESH_LOCK_TTL=3 \
+    in_home "$home" "$REFRESH" &
+  first=$!
+  sleep 5
+  add_task "$home" t9
+  FM_BOARD_REFRESH_PAYLOAD="$home/slow-payload" FM_BOARD_REFRESH_LOCK_TTL=3 \
+    in_home "$home" "$REFRESH" || fail "the second refresh failed"
+  wait "$first" || fail "the first refresh failed"
+  [ "$(wc -l < "$home/payload-owners")" -ge 6 ] || fail "the back-to-back passes did not all run"
+  [ "$(sort -u "$home/payload-owners" | wc -l)" = 1 ] \
+    || fail "a second refresher reclaimed a lock its live holder still used"
+  pass "back-to-back passes keep the lock from a second refresher"
+}
+
 test_a_kick_without_a_board_does_nothing() {
   local home
   home=$(make_home kick-no-board)
@@ -1495,6 +1529,7 @@ fm_test_run \
   test_the_board_is_rebuilt_only_when_fleet_state_changes \
   test_a_priority_change_rebuilds_the_board \
   test_the_throttle_defers_a_refresh_and_the_lock_hands_it_on \
+  test_back_to_back_passes_keep_the_lock_from_a_second_refresher \
   test_a_failed_build_is_logged_and_not_retried_until_state_changes \
   test_a_refused_payload_is_kept_and_its_reason_logged \
   test_the_wake_drain_starts_a_refresh_in_the_background \
