@@ -1639,6 +1639,35 @@ test_every_held_or_in_flight_secondmate_task_has_a_row() {
   pass "every held or in-flight second mate task has a row naming its wait"
 }
 
+# A long-running worker (a babysitter watching one MR after another) keeps its
+# Under way row after the first PR or MR it recorded merges, for as long as its
+# endpoint is live; the same row whose endpoint is gone, or whose liveness the
+# snapshot did not record, is finished work and leaves.
+test_a_live_worker_whose_recorded_pr_merged_stays_under_way() {
+  local snap="$TMP_ROOT/live-merged.json" p ids
+  fresh_homes live-merged
+  write_snapshot "$TMP_ROOT/live-merged-base.json"
+  jq '.decisions_open = []
+      | .in_flight += [
+          {id: "babysit-live", name: "Babysitter", repo: "aegis", state: "paused", doing: "-", kind: "ship", pr_url: "https://github.com/acme/widgets/pull/7", endpoint_live: true},
+          {id: "babysit-dead", name: "Gone babysitter", repo: "aegis", state: "paused", doing: "-", kind: "ship", pr_url: "https://github.com/acme/widgets/pull/7", endpoint_live: false},
+          {id: "babysit-unknown", name: "Unread babysitter", repo: "aegis", state: "paused", doing: "-", kind: "ship", pr_url: "https://github.com/acme/widgets/pull/7", endpoint_live: null},
+          {id: "cd/sm-live", name: "Second mate babysitter", repo: "cd", state: "paused", doing: "-", kind: "ship", pr_url: "https://github.com/acme/widgets/pull/7", endpoint_live: true},
+          {id: "cd/sm-dead", name: "Gone second mate babysitter", repo: "cd", state: "paused", doing: "-", kind: "ship", pr_url: "https://github.com/acme/widgets/pull/7", endpoint_live: false}]' \
+    "$TMP_ROOT/live-merged-base.json" > "$snap"
+  p=$("$GEN" --snapshot "$snap") || fail "the generator failed"
+  ids=$(jq -r '[.underway[].id] | join(",")' <<<"$p")
+  assert_contains "$ids" "babysit-live" "a paused main row with a merged PR and a live endpoint stays under way"
+  assert_contains "$ids" "cd/sm-live" "a paused second mate row with a merged PR and a live endpoint stays under way"
+  assert_not_contains "$ids" "babysit-dead" "a main row with a merged PR and a dead endpoint leaves Under way"
+  assert_not_contains "$ids" "cd/sm-dead" "a second mate row with a merged PR and a dead endpoint leaves Under way"
+  assert_not_contains "$ids" "babysit-unknown" "a row with a merged PR and unrecorded liveness leaves Under way"
+  assert_equals "false" "$(jq '[.underway[] | has("endpoint_live")] | any' <<<"$p")" "Under way rows do not carry the liveness signal"
+  printf '%s\n' "$p" > "$TMP_ROOT/live-merged-payload.json"
+  validates "$TMP_ROOT/live-merged-payload.json" || fail "a payload with a live merged-PR row did not satisfy the board validator"
+  pass "a live worker whose recorded PR merged stays under way, and a dead one leaves"
+}
+
 # With no --snapshot the generator builds the snapshot itself, and Under way
 # must list every in-flight worker rather than the snapshot's in_flight cap.
 test_the_default_snapshot_puts_every_in_flight_worker_under_way() {
@@ -3059,6 +3088,7 @@ fm_test_run \
   test_page_live_lines_fold_their_links_into_the_mr_card \
   test_a_secondmate_dated_hold_waits_with_its_date \
   test_every_held_or_in_flight_secondmate_task_has_a_row \
+  test_a_live_worker_whose_recorded_pr_merged_stays_under_way \
   test_the_default_snapshot_puts_every_in_flight_worker_under_way \
   test_a_round_a_newer_round_superseded_leaves_the_board \
   test_a_numbered_option_question_stays_a_card_when_an_option_says_until \
