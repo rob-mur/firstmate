@@ -85,7 +85,9 @@
 # http origin, or `page:<page-id>` for a live board page, with an optional
 # label after the first space. Each `page:<page-id>` link must name a page
 # bin/fm-board-page.sh has registered (its `where` command), with a page.html in
-# its folder, or the hold is refused, naming the page. When the page's home
+# its folder or, failing that, a regular non-symlink page.md (the understand
+# skill's markdown form), or the hold is refused, naming the page.
+# When the page's home
 # has a config/board-verdicts-command (docs/configuration.md "Board verdicts
 # command") naming the bearings `run` script just before `--verdicts`, the hold
 # also runs that script's own page check through bin/fm-board-page-check.py,
@@ -1274,7 +1276,8 @@ check_hold_page() {  # <page-id>
       printf 'fm-captain-hold: page:%s was not checked: the board page lookup failed (status %s)\n' "$id" "$rc" >&2
       return 0 ;;
   esac
-  [ -f "$folder/page.html" ] || fail "--link page:$id names no board page: its folder has no page.html"
+  [ -f "$folder/page.html" ] || { [ ! -e "$folder/page.html" ] && [ -f "$folder/page.md" ] && [ ! -L "$folder/page.md" ]; } \
+    || fail "--link page:$id names no board page: its folder has no page.html or page.md"
   home=${folder%/.lavish/pages/"$id"}
   config="$home/config/board-verdicts-command"
   [ "$home" != "$FM_HOME" ] || config="$CONFIG/board-verdicts-command"

@@ -75,6 +75,26 @@ test_open_registers_a_page_and_refreshes_the_board() {
   pass "dir gives the folder, open registers the written page and refreshes the board, and neither runs lavish-axi"
 }
 
+# The understand skill's markdown form writes page.md and no page.html; open
+# registers it and the board then serves that page.md. A folder with neither
+# file, or with page.md only as a symlink, is still refused.
+test_open_accepts_a_markdown_only_page() {
+  local home dir
+  home=$(make_home open-md)
+  dir=$(in_home "$home" "$PAGE" dir understand-mr-912) || fail "dir failed"
+  ln -s /etc/hostname "$dir/page.md"
+  in_home "$home" "$PAGE" open understand-mr-912 --title "Understand MR 912" >/dev/null 2>&1 \
+    && fail "open accepted a page.md that is a symlink"
+  rm -f "$dir/page.md"
+  printf '# Understand MR 912\n' > "$dir/page.md"
+  assert_equals "$dir" "$(in_home "$home" "$PAGE" open understand-mr-912 --title "Understand MR 912" 2>&1)" \
+    "open refused a markdown-only page"
+  [ -e "$home/refreshed" ] || fail "open did not ask the board to refresh"
+  assert_equals "$(printf 'understand-mr-912\tlive\tUnderstand MR 912')" "$(in_home "$home" "$PAGE" list)" \
+    "list did not show the markdown-only page"
+  pass "open registers a markdown-only page and still refuses a symlinked page.md"
+}
+
 test_open_records_the_sessions_a_page_replaces() {
   local home rec
   home=$(make_home replaces)
@@ -591,6 +611,7 @@ test_relay_warns_about_a_changed_form_it_could_not_queue() {
 
 fm_test_run \
   test_open_registers_a_page_and_refreshes_the_board \
+  test_open_accepts_a_markdown_only_page \
   test_open_records_the_sessions_a_page_replaces \
   test_open_records_the_task_a_page_is_about \
   test_open_without_a_board_exits_3 \
