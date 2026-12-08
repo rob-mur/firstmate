@@ -3047,8 +3047,30 @@ test_a_url_given_to_a_command_is_never_a_card_link() {
   pass "a URL given to a command or written in a code span is never a card link"
 }
 
+# A snapshot past the kernel's 128 KiB per-argument limit must still build: the
+# generator once passed the snapshot to jq on its command line, and every
+# refresh then failed with "Argument list too long".
+test_a_snapshot_over_128_kib_still_builds() {
+  local base snap p size
+  base="$TMP_ROOT/big-base.json"
+  snap="$TMP_ROOT/big-snap.json"
+  write_snapshot "$base"
+  jq '.landed += [range(0; 1500) | {id: "pad-\(.)", what: ("landed padding row \(.) " * 6), artifact: "-", owner: "(main)"}]' \
+    "$base" > "$snap" || fail "could not build the large snapshot"
+  size=$(wc -c < "$snap")
+  [ "$size" -gt 131072 ] || fail "the large snapshot is only $size bytes, so the case is vacuous"
+  p=$("$GEN" --snapshot "$snap") || fail "the generator failed on a $size-byte snapshot"
+  assert_equals "Pick the alpha retry policy" \
+    "$(jq -r '.captains_call[] | select(.key == "alpha-fix") | .title' <<<"$p")" \
+    "the large snapshot lost its decision card"
+  printf '%s\n' "$p" > "$TMP_ROOT/big-payload.json"
+  validates "$TMP_ROOT/big-payload.json" || fail "the large-snapshot payload did not satisfy the board validator"
+  pass "a snapshot over 128 KiB still builds a valid payload"
+}
+
 fm_test_run \
   test_zero_copy_payload_satisfies_the_board_validator \
+  test_a_snapshot_over_128_kib_still_builds \
   test_open_mrs_no_task_covers_become_information_rows \
   test_the_same_snapshot_yields_the_same_payload \
   test_rows_map_deterministically_from_the_snapshot \

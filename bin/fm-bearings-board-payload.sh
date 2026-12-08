@@ -357,7 +357,19 @@ URLS
   fi
 fi
 
-jq -n --argjson snap "$SNAP_JSON" --argjson copy "$COPY_JSON" --argjson prio "$PRIO_JSON" --argjson pr_states "$PR_STATES_JSON" --arg today "$(date -u +%Y-%m-%d)" "$FM_BEARINGS_QUESTION_JQ_DEFS"'
+# The JSON inputs reach jq through files, never argv: the snapshot alone can
+# outgrow the kernel's per-argument limit (128 KiB on Linux), and jq then fails
+# with "Argument list too long" before it reads anything.
+payload_tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-board-payload.XXXXXX") || fail "cannot create a temp directory"
+trap 'rm -rf "$payload_tmp" ${pr_tmp:+"$pr_tmp"}' EXIT
+printf '%s\n' "$SNAP_JSON" >"$payload_tmp/snap.json"
+printf '%s\n' "$COPY_JSON" >"$payload_tmp/copy.json"
+printf '%s\n' "$PRIO_JSON" >"$payload_tmp/prio.json"
+printf '%s\n' "$PR_STATES_JSON" >"$payload_tmp/pr_states.json"
+jq -n --slurpfile snap_in "$payload_tmp/snap.json" --slurpfile copy_in "$payload_tmp/copy.json" \
+  --slurpfile prio_in "$payload_tmp/prio.json" --slurpfile pr_states_in "$payload_tmp/pr_states.json" \
+  --arg today "$(date -u +%Y-%m-%d)" \
+  '$snap_in[0] as $snap | $copy_in[0] as $copy | $prio_in[0] as $prio | $pr_states_in[0] as $pr_states | '"$FM_BEARINGS_QUESTION_JQ_DEFS"'
   def card_fields: ["title","about","decide","detail","options","recommend_value","type","close",
                     "risk","pr_url","links","subject","freeform_hint","allow_freeform","repo","question",
                     "free_text","no_link"];
